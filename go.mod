@@ -2,6 +2,8 @@ module github.com/sam-k0/goexamgen
 
 go 1.26.3
 
+require codeberg.org/go-pdf/fpdf v0.12.0
+
 require (
 	github.com/kr/pretty v0.1.0 // indirect
 	gopkg.in/yaml.v2 v2.4.0 // indirect

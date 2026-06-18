@@ -61,7 +61,7 @@ func main() {
 		content,
 		expipelines.WithLanguage("English"),
 		expipelines.WithQuestionCount(10),
-		expipelines.WithQuestionTypes([]string{extypes.TrueFalse}))
+		expipelines.WithQuestionTypes([]string{extypes.TrueFalse, extypes.MultipleChoice, extypes.ShortFreetext}))
 
 	result := qagen.Execute()
 	fmt.Println("------------------------------------ RESULT ---------------------")

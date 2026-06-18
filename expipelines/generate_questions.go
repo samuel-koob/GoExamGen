@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"strconv"
 	"strings"
 
 	"github.com/XiaoConstantine/dspy-go/pkg/core"
@@ -121,7 +122,7 @@ func (p *GenerateQuestionsPipeline) Execute() []extypes.GeneratedQuestion {
 	for _, question := range questions {
 		questionAnswerPairs = append(questionAnswerPairs, extypes.GeneratedQuestion{
 			Question:  question,
-			Answer:    answers[question],
+			Answer:    answerForQuestion(answers, question),
 			Reasoning: topic,
 		})
 	}
@@ -170,7 +171,11 @@ func (p *GenerateQuestionsPipeline) generateAnswers(questions []string) map[stri
 
 	fmt.Printf("Answers: %s\n", result["output_content"])
 
-	return parseStringMap(result["output_content"])
+	answers := parseStringMap(result["output_content"])
+	if orderedAnswers := parseStringList(result["output_content"]); len(answers) == 0 && len(orderedAnswers) > 0 {
+		answers = mapAnswersByQuestionOrder(questions, orderedAnswers)
+	}
+	return mapIndexedAnswersToQuestions(questions, answers)
 }
 
 func parseStringList(value any) []string {
@@ -186,7 +191,7 @@ func parseStringList(value any) []string {
 	case []any:
 		items := make([]string, 0, len(typed))
 		for _, item := range typed {
-			items = appendNonEmpty(items, extractQuestionText(fmt.Sprint(item)))
+			items = appendNonEmpty(items, questionTextFromValue(item))
 		}
 		return items
 	case string:
@@ -220,26 +225,103 @@ func parseStringMap(value any) map[string]string {
 	case nil:
 		return answers
 	case map[string]string:
-		return typed
+		for question, answer := range typed {
+			answers[extractQuestionText(question)] = strings.TrimSpace(answer)
+		}
 	case map[string]any:
 		for question, answer := range typed {
-			answers[question] = fmt.Sprint(answer)
+			answers[extractQuestionText(question)] = strings.TrimSpace(fmt.Sprint(answer))
 		}
 	case string:
 		var parsed map[string]string
 		if err := json.Unmarshal([]byte(typed), &parsed); err == nil {
-			return parsed
+			return parseStringMap(parsed)
 		}
 
 		var parsedAny map[string]any
 		if err := json.Unmarshal([]byte(typed), &parsedAny); err == nil {
-			for question, answer := range parsedAny {
-				answers[question] = fmt.Sprint(answer)
-			}
+			return parseStringMap(parsedAny)
 		}
 	}
 
 	return answers
+}
+
+func answerForQuestion(answers map[string]string, question string) string {
+	if answer := strings.TrimSpace(answers[question]); answer != "" {
+		return answer
+	}
+
+	lookups := map[string]string{}
+	for answerQuestion, answer := range answers {
+		answer = strings.TrimSpace(answer)
+		if answer == "" {
+			continue
+		}
+
+		for _, key := range []string{
+			answerQuestion,
+			extractQuestionText(answerQuestion),
+			questionStem(answerQuestion),
+			questionStem(extractQuestionText(answerQuestion)),
+		} {
+			if normalized := normalizeQuestionKey(key); normalized != "" {
+				lookups[normalized] = answer
+			}
+		}
+	}
+
+	for _, key := range []string{
+		question,
+		extractQuestionText(question),
+		questionStem(question),
+		questionStem(extractQuestionText(question)),
+	} {
+		if answer := lookups[normalizeQuestionKey(key)]; answer != "" {
+			return answer
+		}
+	}
+
+	return ""
+}
+
+func mapAnswersByQuestionOrder(questions []string, orderedAnswers []string) map[string]string {
+	answers := make(map[string]string)
+	for i, question := range questions {
+		if i >= len(orderedAnswers) {
+			break
+		}
+		if answer := strings.TrimSpace(orderedAnswers[i]); answer != "" {
+			answers[question] = answer
+		}
+	}
+	return answers
+}
+
+func mapIndexedAnswersToQuestions(questions []string, answers map[string]string) map[string]string {
+	for key, answer := range answers {
+		index, ok := answerIndex(key)
+		if !ok || index < 0 || index >= len(questions) {
+			continue
+		}
+		if strings.TrimSpace(answers[questions[index]]) == "" {
+			answers[questions[index]] = answer
+		}
+	}
+	return answers
+}
+
+func answerIndex(key string) (int, bool) {
+	normalized := strings.ToLower(strings.TrimSpace(key))
+	normalized = strings.TrimPrefix(normalized, "question")
+	normalized = strings.TrimPrefix(normalized, "q")
+	normalized = strings.Trim(normalized, " .:-#")
+
+	index, err := strconv.Atoi(normalized)
+	if err != nil {
+		return 0, false
+	}
+	return index - 1, true
 }
 
 func appendNonEmpty(items []string, item string) []string {
@@ -259,12 +341,172 @@ func extractQuestionText(raw string) string {
 
 	var object map[string]any
 	if err := json.Unmarshal([]byte(text), &object); err == nil {
-		if question, ok := object["question"]; ok {
-			return strings.TrimSpace(fmt.Sprint(question))
-		}
+		return questionTextFromObject(object)
 	}
 
 	return text
+}
+
+func questionTextFromValue(value any) string {
+	switch typed := value.(type) {
+	case nil:
+		return ""
+	case string:
+		return extractQuestionText(typed)
+	case map[string]any:
+		return questionTextFromObject(typed)
+	case map[string]string:
+		object := make(map[string]any, len(typed))
+		for key, value := range typed {
+			object[key] = value
+		}
+		return questionTextFromObject(object)
+	default:
+		return extractQuestionText(fmt.Sprint(typed))
+	}
+}
+
+func questionTextFromObject(object map[string]any) string {
+	question := firstObjectString(object, "question", "text", "prompt", "stem")
+	if question == "" {
+		return ""
+	}
+
+	options := firstObjectValue(object, "options", "choices", "answer_options", "answers")
+	formattedOptions := formatOptions(options)
+	if len(formattedOptions) == 0 {
+		return strings.TrimSpace(question)
+	}
+
+	return strings.TrimSpace(question) + "\n" + strings.Join(formattedOptions, "\n")
+}
+
+func firstObjectString(object map[string]any, keys ...string) string {
+	for _, key := range keys {
+		if value, ok := object[key]; ok {
+			if text := strings.TrimSpace(fmt.Sprint(value)); text != "" {
+				return text
+			}
+		}
+	}
+	return ""
+}
+
+func firstObjectValue(object map[string]any, keys ...string) any {
+	for _, key := range keys {
+		if value, ok := object[key]; ok {
+			return value
+		}
+	}
+	return nil
+}
+
+func formatOptions(value any) []string {
+	switch typed := value.(type) {
+	case nil:
+		return nil
+	case []string:
+		options := make([]string, 0, len(typed))
+		for i, option := range typed {
+			options = appendNonEmpty(options, formatOption(i, option))
+		}
+		return options
+	case []any:
+		options := make([]string, 0, len(typed))
+		for i, option := range typed {
+			options = appendNonEmpty(options, formatOption(i, option))
+		}
+		return options
+	case map[string]any:
+		options := make([]string, 0, len(typed))
+		for _, key := range []string{"A", "B", "C", "D", "E", "a", "b", "c", "d", "e"} {
+			if option, ok := typed[key]; ok {
+				options = appendNonEmpty(options, fmt.Sprintf("%s. %s", strings.ToUpper(key), strings.TrimSpace(fmt.Sprint(option))))
+			}
+		}
+		return options
+	case string:
+		text := strings.TrimSpace(typed)
+		if text == "" {
+			return nil
+		}
+
+		var parsed []any
+		if err := json.Unmarshal([]byte(text), &parsed); err == nil {
+			return formatOptions(parsed)
+		}
+		return []string{text}
+	default:
+		return []string{strings.TrimSpace(fmt.Sprint(typed))}
+	}
+}
+
+func formatOption(index int, value any) string {
+	switch typed := value.(type) {
+	case map[string]any:
+		label := firstObjectString(typed, "label", "key", "letter")
+		text := firstObjectString(typed, "text", "option", "answer", "value")
+		if label == "" {
+			label = optionLabel(index)
+		}
+		if text == "" {
+			text = strings.TrimSpace(fmt.Sprint(value))
+		}
+		return fmt.Sprintf("%s. %s", strings.TrimRight(label, ".)"), text)
+	default:
+		text := strings.TrimSpace(fmt.Sprint(value))
+		if hasOptionLabel(text) {
+			return text
+		}
+		return fmt.Sprintf("%s. %s", optionLabel(index), text)
+	}
+}
+
+func optionLabel(index int) string {
+	if index >= 0 && index < 26 {
+		return string(rune('A' + index))
+	}
+	return strconv.Itoa(index + 1)
+}
+
+func hasOptionLabel(text string) bool {
+	trimmed := strings.TrimSpace(text)
+	if len(trimmed) < 2 {
+		return false
+	}
+	if len(trimmed) >= 3 && trimmed[0] == '(' {
+		second := trimmed[1]
+		return ((second >= 'A' && second <= 'Z') || (second >= 'a' && second <= 'z')) && trimmed[2] == ')'
+	}
+	first := trimmed[0]
+	return ((first >= 'A' && first <= 'Z') || (first >= 'a' && first <= 'z')) &&
+		(trimmed[1] == '.' || trimmed[1] == ')')
+}
+
+func questionStem(question string) string {
+	text := normalizeTextWhitespace(question)
+	optionMarkers := []string{"(A)", "A)", "A.", " A ", "(a)", "a)", "a."}
+	best := len(text)
+	for _, marker := range optionMarkers {
+		if idx := strings.Index(text, marker); idx > 0 && idx < best {
+			best = idx
+		}
+	}
+	return strings.TrimSpace(text[:best])
+}
+
+func normalizeQuestionKey(question string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(questionStem(question)) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+func normalizeTextWhitespace(text string) string {
+	return strings.Join(strings.Fields(text), " ")
 }
 
 func cleanTopic(value any) string {
