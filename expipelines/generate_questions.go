@@ -94,7 +94,8 @@ func (p *GenerateQuestionsPipeline) Execute() []extypes.GeneratedQuestion {
 		log.Fatalf("Error executing program: %v", err)
 	}
 
-	fmt.Printf("Topic: %s\n", result["topic"])
+	topic := cleanTopic(result["topic"])
+	fmt.Printf("Topic: %s\n", topic)
 	fmt.Printf("Questions: %s\n", result["output_content"])
 
 	questions := parseStringList(result["output_content"])
@@ -105,7 +106,8 @@ func (p *GenerateQuestionsPipeline) Execute() []extypes.GeneratedQuestion {
 			log.Fatalf("Error executing retry program: %v", err)
 		}
 
-		fmt.Printf("Retry Topic: %s\n", result["topic"])
+		topic = cleanTopic(result["topic"])
+		fmt.Printf("Retry Topic: %s\n", topic)
 		fmt.Printf("Retry Questions: %s\n", result["output_content"])
 
 		questions = parseStringList(result["output_content"])
@@ -120,7 +122,7 @@ func (p *GenerateQuestionsPipeline) Execute() []extypes.GeneratedQuestion {
 		questionAnswerPairs = append(questionAnswerPairs, extypes.GeneratedQuestion{
 			Question:  question,
 			Answer:    answers[question],
-			Reasoning: fmt.Sprint(result["topic"]),
+			Reasoning: topic,
 		})
 	}
 
@@ -176,26 +178,26 @@ func parseStringList(value any) []string {
 	case nil:
 		return nil
 	case []string:
-		return typed
+		items := make([]string, 0, len(typed))
+		for _, item := range typed {
+			items = appendNonEmpty(items, extractQuestionText(item))
+		}
+		return items
 	case []any:
 		items := make([]string, 0, len(typed))
 		for _, item := range typed {
-			items = appendNonEmpty(items, fmt.Sprint(item))
+			items = appendNonEmpty(items, extractQuestionText(fmt.Sprint(item)))
 		}
 		return items
 	case string:
 		var parsed []string
-		if err := json.Unmarshal([]byte(typed), &parsed); err == nil {
-			return parsed
+		if err := json.NewDecoder(strings.NewReader(typed)).Decode(&parsed); err == nil {
+			return parseStringList(parsed)
 		}
 
 		var parsedAny []any
-		if err := json.Unmarshal([]byte(typed), &parsedAny); err == nil {
-			items := make([]string, 0, len(parsedAny))
-			for _, item := range parsedAny {
-				items = appendNonEmpty(items, fmt.Sprint(item))
-			}
-			return items
+		if err := json.NewDecoder(strings.NewReader(typed)).Decode(&parsedAny); err == nil {
+			return parseStringList(parsedAny)
 		}
 
 		lines := strings.Split(typed, "\n")
@@ -203,11 +205,11 @@ func parseStringList(value any) []string {
 		for _, line := range lines {
 			line = strings.TrimSpace(line)
 			line = strings.TrimLeft(line, "-*0123456789. )")
-			items = appendNonEmpty(items, line)
+			items = appendNonEmpty(items, extractQuestionText(line))
 		}
 		return items
 	default:
-		return []string{fmt.Sprint(typed)}
+		return []string{extractQuestionText(fmt.Sprint(typed))}
 	}
 }
 
@@ -246,4 +248,36 @@ func appendNonEmpty(items []string, item string) []string {
 		return items
 	}
 	return append(items, item)
+}
+
+func extractQuestionText(raw string) string {
+	text := strings.TrimSpace(raw)
+	text = strings.TrimPrefix(text, "[")
+	text = strings.TrimSuffix(text, "]")
+	text = strings.Trim(text, ",")
+	text = strings.TrimSpace(text)
+
+	var object map[string]any
+	if err := json.Unmarshal([]byte(text), &object); err == nil {
+		if question, ok := object["question"]; ok {
+			return strings.TrimSpace(fmt.Sprint(question))
+		}
+	}
+
+	return text
+}
+
+func cleanTopic(value any) string {
+	text := strings.TrimSpace(fmt.Sprint(value))
+	for _, line := range strings.Split(text, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		line = strings.TrimPrefix(line, "Topic:")
+		line = strings.TrimSpace(line)
+		line = strings.Trim(line, `"`)
+		return line
+	}
+	return ""
 }

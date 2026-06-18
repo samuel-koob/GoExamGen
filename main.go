@@ -10,6 +10,7 @@ import (
 	"github.com/XiaoConstantine/dspy-go/pkg/llms"
 	"github.com/XiaoConstantine/dspy-go/pkg/modules"
 	"github.com/joho/godotenv"
+	"github.com/sam-k0/goexamgen/expdf"
 	"github.com/sam-k0/goexamgen/expipelines"
 	"github.com/sam-k0/goexamgen/extypes"
 )
@@ -71,5 +72,10 @@ func main() {
 		fmt.Println(r.Reasoning)
 		fmt.Println("------")
 	}
+
+	if err := expdf.WriteQuestionsPDF("questions.pdf", "", result); err != nil {
+		log.Fatalf("Failed to write questions PDF: %v", err)
+	}
+	fmt.Println("Wrote questions.pdf")
 
 }
