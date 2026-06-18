@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<title>GoExamGen</title>
+	<style>
+		:root { color-scheme: light; font-family: Arial, sans-serif; }
+		body { margin: 0; background: #f6f7f9; color: #17202a; }
+		main { max-width: 720px; margin: 48px auto; padding: 0 20px; }
+		form { background: white; border: 1px solid #d8dee6; border-radius: 8px; padding: 24px; }
+		h1 { font-size: 28px; margin: 0 0 20px; }
+		label { display: block; font-weight: 600; margin: 18px 0 8px; }
+		input[type="file"], input[type="number"], input[type="text"] { width: 100%; box-sizing: border-box; padding: 10px; border: 1px solid #bbc4d1; border-radius: 6px; font-size: 15px; }
+		fieldset { border: 1px solid #d8dee6; border-radius: 6px; margin: 18px 0; padding: 14px 16px; }
+		legend { font-weight: 600; padding: 0 6px; }
+		.option { display: flex; gap: 10px; align-items: center; margin: 10px 0; }
+		.option label { margin: 0; font-weight: 400; }
+		button { margin-top: 10px; padding: 11px 16px; border: 0; border-radius: 6px; background: #1f6feb; color: white; font-size: 15px; font-weight: 700; cursor: pointer; }
+		.error { background: #fff1f0; border: 1px solid #ffccc7; color: #7a1f17; border-radius: 6px; padding: 12px; margin-bottom: 16px; }
+		.hint { color: #5f6b7a; font-size: 14px; margin-top: 12px; }
+	</style>
+</head>
+<body>
+<main>
+	<h1>GoExamGen</h1>
+	{{if .Error}}<div class="error">{{.Error}}</div>{{end}}
+	<form action="/generate" method="post" enctype="multipart/form-data">
+		<label for="pdf">PDF file</label>
+		<input id="pdf" name="pdf" type="file" accept="application/pdf,.pdf" required>
+
+		<label for="count">Number of questions</label>
+		<input id="count" name="count" type="number" min="1" max="50" value="10" required>
+
+		<label for="language">Language</label>
+		<input id="language" name="language" type="text" value="English" required>
+
+		<fieldset>
+			<legend>Question types</legend>
+			<div class="option">
+				<input id="multiple-choice" name="question_type" type="checkbox" value="Multiple Choice" checked>
+				<label for="multiple-choice">Multiple Choice</label>
+			</div>
+			<div class="option">
+				<input id="true-false" name="question_type" type="checkbox" value="True/False (Boolean)" checked>
+				<label for="true-false">True/False</label>
+			</div>
+			<div class="option">
+				<input id="short-answer" name="question_type" type="checkbox" value="Short Written Free Text" checked>
+				<label for="short-answer">Short Answer</label>
+			</div>
+		</fieldset>
+
+		<button type="submit">Generate PDF</button>
+		<div class="hint">Generation can take a while. Keep this tab open until the download starts.</div>
+	</form>
+</main>
+</body>
+</html>

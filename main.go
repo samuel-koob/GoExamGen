@@ -1,81 +1,213 @@
 package main
 
 import (
-	"context"
 	"fmt"
+	"html/template"
+	"io"
 	"log"
+	"net/http"
 	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
 
 	"github.com/XiaoConstantine/dspy-go/pkg/core"
 	"github.com/XiaoConstantine/dspy-go/pkg/llms"
-	"github.com/XiaoConstantine/dspy-go/pkg/modules"
 	"github.com/joho/godotenv"
 	"github.com/sam-k0/goexamgen/expdf"
 	"github.com/sam-k0/goexamgen/expipelines"
 	"github.com/sam-k0/goexamgen/extypes"
 )
 
-func main() {
+const maxUploadSize = 64 << 20
 
-	err := godotenv.Load()
-	if err != nil {
+var generationMu sync.Mutex
+
+var indexTemplate = template.Must(template.ParseFiles("templates/index.html"))
+
+func main() {
+	if err := godotenv.Load(); err != nil && !os.IsNotExist(err) {
 		log.Fatal(err)
 	}
 
-	/*llm, err := llms.NewOllamaLLM(
-	core.ModelID(os.Getenv("MODEL")),
-	llms.WithBaseURL(os.Getenv("LLM_BASE_URL")))*/
-	llm, err := llms.NewLlamacppLLM(
-		os.Getenv("LLM_BASE_URL"))
+	llm, err := llms.NewLlamacppLLM(os.Getenv("LLM_BASE_URL"))
 	if err != nil {
 		log.Fatalf("Failed to create LLM: %v", err)
 	}
 	core.SetDefaultLLM(llm)
 
-	content := ReadPdf("pr.pdf")
-	//fmt.Println(content)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", handleIndex)
+	mux.HandleFunc("/generate", handleGenerate)
 
-	signature := core.NewSignature(
-		[]core.InputField{
-			{Field: core.NewField("content", core.WithDescription("The content to summarize"))},
-		},
-		[]core.OutputField{
-			{Field: core.NewField("condensed", core.WithDescription("The condensed content"))},
-		},
-	).WithInstruction("You are an expert summarizer. Summarize the content.")
+	addr := ":" + envOrDefault("PORT", "8081")
+	log.Printf("GoExamGen listening on http://localhost%s", addr)
+	log.Fatal(http.ListenAndServe(addr, mux))
+}
 
-	predictor := modules.NewPredict(signature).WithTextOutput()
-	ctx := context.Background()
-	input := map[string]interface{}{
-		"content": content,
+func handleIndex(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path != "/" {
+		http.NotFound(w, r)
+		return
+	}
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	renderIndex(w, "")
+}
+
+func handleGenerate(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
 	}
 
-	condensed, err := predictor.Process(ctx, input)
+	r.Body = http.MaxBytesReader(w, r.Body, maxUploadSize)
+	if err := r.ParseMultipartForm(maxUploadSize); err != nil {
+		renderIndex(w, "Upload failed. Please choose a PDF under 64 MB.")
+		return
+	}
+
+	count, err := parseQuestionCount(r.FormValue("count"))
 	if err != nil {
-		log.Fatalf("Prediction failed: %v", err)
+		renderIndex(w, err.Error())
+		return
 	}
 
-	fmt.Println(condensed["condensed"])
+	questionTypes := selectedQuestionTypes(r)
+	if len(questionTypes) == 0 {
+		renderIndex(w, "Select at least one question type.")
+		return
+	}
+
+	language := strings.TrimSpace(r.FormValue("language"))
+	if language == "" {
+		language = "English"
+	}
+
+	uploadPath, cleanup, err := saveUploadedPDF(r)
+	if err != nil {
+		renderIndex(w, err.Error())
+		return
+	}
+	defer cleanup()
+
+	content, err := ReadPdfE(uploadPath)
+	if err != nil {
+		renderIndex(w, "Could not read text from the uploaded PDF.")
+		return
+	}
+	if strings.TrimSpace(content) == "" {
+		renderIndex(w, "The uploaded PDF did not contain extractable text.")
+		return
+	}
+
+	generationMu.Lock()
+	defer generationMu.Unlock()
 
 	qagen := expipelines.NewGenerateQuestionsPipeline(
 		content,
-		expipelines.WithLanguage("English"),
-		expipelines.WithQuestionCount(10),
-		expipelines.WithQuestionTypes([]string{extypes.TrueFalse, extypes.MultipleChoice, extypes.ShortFreetext}))
-
-	result := qagen.Execute()
-	fmt.Println("------------------------------------ RESULT ---------------------")
-
-	for _, r := range result {
-		fmt.Println(r.Question)
-		fmt.Println(r.Answer)
-		fmt.Println(r.Reasoning)
-		fmt.Println("------")
+		expipelines.WithLanguage(language),
+		expipelines.WithQuestionCount(count),
+		expipelines.WithQuestionTypes(questionTypes),
+	)
+	questions := qagen.Execute()
+	if len(questions) == 0 {
+		renderIndex(w, "No questions were generated. Try a different PDF or fewer question types.")
+		return
 	}
 
-	if err := expdf.WriteQuestionsPDF("questions.pdf", "", result); err != nil {
-		log.Fatalf("Failed to write questions PDF: %v", err)
+	output, err := os.CreateTemp("", "goexamgen-*.pdf")
+	if err != nil {
+		http.Error(w, "failed to create output PDF", http.StatusInternalServerError)
+		return
 	}
-	fmt.Println("Wrote questions.pdf")
+	outputPath := output.Name()
+	output.Close()
+	defer os.Remove(outputPath)
 
+	if err := expdf.WriteQuestionsPDF(outputPath, "", questions); err != nil {
+		http.Error(w, "failed to write output PDF", http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/pdf")
+	w.Header().Set("Content-Disposition", `attachment; filename="questions.pdf"`)
+	http.ServeFile(w, r, outputPath)
+}
+
+func renderIndex(w http.ResponseWriter, message string) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	if err := indexTemplate.Execute(w, struct{ Error string }{Error: message}); err != nil {
+		log.Printf("render index: %v", err)
+	}
+}
+
+func parseQuestionCount(value string) (int, error) {
+	count, err := strconv.Atoi(strings.TrimSpace(value))
+	if err != nil {
+		return 0, fmt.Errorf("Enter a valid number of questions.")
+	}
+	if count < 1 || count > 50 {
+		return 0, fmt.Errorf("Question count must be between 1 and 50.")
+	}
+	return count, nil
+}
+
+func selectedQuestionTypes(r *http.Request) []string {
+	allowed := map[string]bool{
+		extypes.MultipleChoice: true,
+		extypes.TrueFalse:      true,
+		extypes.ShortFreetext:  true,
+	}
+
+	var selected []string
+	for _, questionType := range r.MultipartForm.Value["question_type"] {
+		if allowed[questionType] {
+			selected = append(selected, questionType)
+		}
+	}
+	return selected
+}
+
+func saveUploadedPDF(r *http.Request) (string, func(), error) {
+	file, header, err := r.FormFile("pdf")
+	if err != nil {
+		return "", func() {}, fmt.Errorf("Choose a PDF file to upload.")
+	}
+	defer file.Close()
+
+	if header == nil || !strings.EqualFold(filepath.Ext(header.Filename), ".pdf") {
+		return "", func() {}, fmt.Errorf("Only PDF uploads are supported.")
+	}
+
+	tempFile, err := os.CreateTemp("", "goexamgen-upload-*.pdf")
+	if err != nil {
+		return "", func() {}, fmt.Errorf("Could not save uploaded PDF.")
+	}
+	cleanup := func() {
+		os.Remove(tempFile.Name())
+	}
+
+	if _, err := io.Copy(tempFile, file); err != nil {
+		tempFile.Close()
+		cleanup()
+		return "", func() {}, fmt.Errorf("Could not read uploaded PDF.")
+	}
+	if err := tempFile.Close(); err != nil {
+		cleanup()
+		return "", func() {}, fmt.Errorf("Could not save uploaded PDF.")
+	}
+
+	return tempFile.Name(), cleanup, nil
+}
+
+func envOrDefault(name string, fallback string) string {
+	value := strings.TrimSpace(os.Getenv(name))
+	if value == "" {
+		return fallback
+	}
+	return value
 }
