@@ -31,11 +31,46 @@ func main() {
 		log.Fatal(err)
 	}
 
-	llm, err := llms.NewLlamacppLLM(os.Getenv("LLM_BASE_URL"))
-	if err != nil {
-		log.Fatalf("Failed to create LLM: %v", err)
+	// Load from config
+	MODEL, ok := os.LookupEnv("MODEL")
+	if !ok {
+		log.Fatalf("Environment variable not defined: MODEL")
 	}
-	core.SetDefaultLLM(llm)
+
+	LLM_BASE_URL, ok := os.LookupEnv("LLM_BASE_URL")
+	if !ok {
+		log.Fatalf("Environment variable not defined: LLM_BASE_URL")
+		os.Exit(1)
+	}
+
+	PROVIDER, ok := os.LookupEnv("PROVIDER")
+	if !ok {
+		log.Fatalf("Environment variable not defined: PROVIDER")
+		os.Exit(1)
+	}
+
+	log.Printf("Starting up with MODEL=%v LLM_BASE_URL=%v PROVIDER=%v", MODEL, LLM_BASE_URL, PROVIDER)
+
+	switch strings.ToLower(PROVIDER) {
+	case "ollama":
+		llm, llmerr := llms.NewOllamaLLM(core.ModelID(MODEL), llms.WithBaseURL(LLM_BASE_URL))
+		if llmerr != nil {
+			log.Fatalf("Failed to create LLM: %v", llmerr)
+			os.Exit(1)
+		}
+		core.SetDefaultLLM(llm)
+
+	case "llamacpp":
+		llm, llmerr := llms.NewLlamacppLLM(LLM_BASE_URL)
+		if llmerr != nil {
+			log.Fatalf("Failed to create LLM: %v", llmerr)
+			os.Exit(1)
+		}
+		core.SetDefaultLLM(llm)
+	default:
+		log.Fatalf("Unexpected environment value for PROVIDER: %v, must be either llamacpp or ollama!", PROVIDER)
+		os.Exit(1)
+	}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", handleIndex)
