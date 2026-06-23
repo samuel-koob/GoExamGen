@@ -23,6 +23,18 @@ go run .
 
 Then open `http://localhost:8081`.
 
+# Docker Specifics
+
+To run with Docker Compose:
+
+```powershell
+docker compose up --build
+```
+
+When the LLM server runs on the host machine, set `LLM_BASE_URL` to a Docker-reachable host URL, for example `http://host.docker.internal:11434` for Ollama.
+
+Building an image is done by `docker buildx build -t goexamgen:latest --force-rm --provenance=false --sbom=false -f Dockerfile .`
+
 ## Dependencies
 
 Direct Go dependencies:

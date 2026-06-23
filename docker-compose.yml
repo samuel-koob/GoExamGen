@@ -1,0 +1,11 @@
+services:
+  goexamgen:
+    build: .
+    env_file:
+      - .env
+    environment:
+      PORT: ${PORT:-8081}
+    ports:
+      - "${PORT:-8081}:${PORT:-8081}"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"

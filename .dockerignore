@@ -1,0 +1,12 @@
+.git
+.gocache
+.gomodcache
+.idea
+.codex-app*.log
+.env
+*.pdf
+*.log
+*.exe
+*.test
+coverage.*
+*.coverprofile
