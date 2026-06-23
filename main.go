@@ -150,7 +150,7 @@ func handleGenerate(w http.ResponseWriter, r *http.Request) {
 	)
 	questions := qagen.Execute()
 	if len(questions) == 0 {
-		renderIndex(w, "No questions were generated. Try a different PDF or fewer question types.")
+		renderIndex(w, "Error generating questions. The LLM's context size may be too small.")
 		return
 	}
 
