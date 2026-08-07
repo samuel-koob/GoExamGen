@@ -17,8 +17,16 @@
 		.option { display: flex; gap: 10px; align-items: center; margin: 10px 0; }
 		.option label { margin: 0; font-weight: 400; }
 		button { margin-top: 10px; padding: 11px 16px; border: 0; border-radius: 6px; background: #1f6feb; color: white; font-size: 15px; font-weight: 700; cursor: pointer; }
+		button[disabled] { background: #9bb7e6; cursor: progress; }
 		.error { background: #fff1f0; border: 1px solid #ffccc7; color: #7a1f17; border-radius: 6px; padding: 12px; margin-bottom: 16px; }
 		.hint { color: #5f6b7a; font-size: 14px; margin-top: 12px; }
+		.status { display: none; align-items: center; gap: 10px; margin-top: 14px; font-size: 15px; color: #17202a; }
+		.status.visible { display: flex; }
+		.status.failed { color: #7a1f17; }
+		.spinner { flex: none; width: 18px; height: 18px; border: 3px solid #c9d6e8; border-top-color: #1f6feb; border-radius: 50%; animation: spin 0.9s linear infinite; }
+		.status:not(.busy) .spinner { display: none; }
+		@keyframes spin { to { transform: rotate(360deg); } }
+		@media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 3s; } }
 	</style>
 </head>
 <body>
@@ -52,8 +60,110 @@
 		</fieldset>
 
 		<button type="submit">Generate PDF</button>
+		<div class="status" id="status" role="status" aria-live="polite">
+			<span class="spinner" aria-hidden="true"></span>
+			<span id="status-text"></span>
+			<span id="status-elapsed" aria-hidden="true"></span>
+		</div>
 		<div class="hint">Generation can take a while. Keep this tab open until the download starts.</div>
 	</form>
 </main>
+<script>
+	(function () {
+		var form = document.querySelector("form");
+		var button = form.querySelector("button[type=submit]");
+		var status = document.getElementById("status");
+		var statusText = document.getElementById("status-text");
+		var statusElapsed = document.getElementById("status-elapsed");
+
+		// Without fetch support the form still posts normally, just without progress feedback.
+		if (!window.fetch || !window.FormData || !window.URL || !URL.createObjectURL) {
+			return;
+		}
+
+		var timer = null;
+
+		function showStatus(message, busy, failed) {
+			statusText.textContent = message;
+			status.classList.add("visible");
+			status.classList.toggle("busy", busy);
+			status.classList.toggle("failed", !!failed);
+		}
+
+		function startTimer() {
+			var started = Date.now();
+			statusElapsed.textContent = "0:00";
+			timer = setInterval(function () {
+				var seconds = Math.floor((Date.now() - started) / 1000);
+				var rest = seconds % 60;
+				statusElapsed.textContent = Math.floor(seconds / 60) + ":" + (rest < 10 ? "0" : "") + rest;
+			}, 1000);
+		}
+
+		function stopTimer() {
+			clearInterval(timer);
+			timer = null;
+			statusElapsed.textContent = "";
+		}
+
+		function filenameFrom(disposition) {
+			var match = /filename="?([^"]+)"?/.exec(disposition || "");
+			return match ? match[1] : "questions.pdf";
+		}
+
+		function download(blob, filename) {
+			var url = URL.createObjectURL(blob);
+			var link = document.createElement("a");
+			link.href = url;
+			link.download = filename;
+			document.body.appendChild(link);
+			link.click();
+			link.remove();
+			setTimeout(function () {
+				URL.revokeObjectURL(url);
+			}, 60000);
+		}
+
+		form.addEventListener("submit", function (event) {
+			event.preventDefault();
+			button.disabled = true;
+			showStatus("Generating questions with the LLM...", true, false);
+			startTimer();
+
+			fetch(form.action, { method: "POST", body: new FormData(form) })
+				.then(function (response) {
+					var type = response.headers.get("Content-Type") || "";
+					if (response.ok && type.indexOf("application/pdf") === 0) {
+						return response.blob().then(function (blob) {
+							download(blob, filenameFrom(response.headers.get("Content-Disposition")));
+							stopTimer();
+							button.disabled = false;
+							showStatus("Done. Your PDF download has started.", false, false);
+						});
+					}
+
+					// The server answers validation problems by re-rendering this page with an
+					// error banner, so show that response instead of the download.
+					return response.text().then(function (body) {
+						stopTimer();
+						if (type.indexOf("text/html") === 0) {
+							document.open();
+							document.write(body);
+							document.close();
+							return;
+						}
+
+						button.disabled = false;
+						showStatus(body.trim() || ("Generation failed with status " + response.status), false, true);
+					});
+				})
+				.catch(function (error) {
+					stopTimer();
+					button.disabled = false;
+					showStatus("Generation failed: " + error.message, false, true);
+				});
+		});
+	})();
+</script>
 </body>
 </html>

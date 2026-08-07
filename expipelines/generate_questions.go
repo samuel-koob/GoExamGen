@@ -7,6 +7,7 @@ import (
 	"log"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/XiaoConstantine/dspy-go/pkg/core"
 	"github.com/XiaoConstantine/dspy-go/pkg/modules"
@@ -15,6 +16,9 @@ import (
 )
 
 // Pipelines
+
+// cropLength is the maximum number of characters logged per question, answer or LLM response.
+const cropLength = 50
 
 type GenerateQuestionsPipeline struct {
 	KnowledgeContext string
@@ -90,39 +94,45 @@ func (p *GenerateQuestionsPipeline) Execute() []extypes.GeneratedQuestion {
 		},
 	)
 
-	result, err := program.Execute(context.Background(), input)
+	result, err := askLLM(program, input, fmt.Sprintf("generating %d questions in %s", p.QuestionCount, p.QuizLanguage))
 	if err != nil {
 		log.Fatalf("Error executing program: %v", err)
 	}
 
 	topic := cleanTopic(result["topic"])
-	fmt.Printf("Topic: %s\n", topic)
-	fmt.Printf("Questions: %s\n", result["output_content"])
+	log.Printf("Topic: %s", crop(topic))
 
 	questions := parseStringList(result["output_content"])
 	if len(questions) == 0 {
+		log.Printf("No questions could be parsed from the response, retrying with a stricter prompt")
 		input["input_prompt"] = "Generate possible exam questions from the provided context. Your response must start with OutputContent: followed by a JSON array of exactly the requested number of question strings, then Topic: followed by a short title."
-		result, err = program.Execute(context.Background(), input)
+		result, err = askLLM(program, input, fmt.Sprintf("retrying %d questions in %s", p.QuestionCount, p.QuizLanguage))
 		if err != nil {
 			log.Fatalf("Error executing retry program: %v", err)
 		}
 
 		topic = cleanTopic(result["topic"])
-		fmt.Printf("Retry Topic: %s\n", topic)
-		fmt.Printf("Retry Questions: %s\n", result["output_content"])
+		log.Printf("Topic: %s", crop(topic))
 
 		questions = parseStringList(result["output_content"])
 		if len(questions) == 0 {
+			log.Printf("Question generation failed, no questions were parsed")
 			return nil
 		}
 	}
 
+	for i, question := range questions {
+		log.Printf("Question %d: %s", i+1, crop(question))
+	}
+
 	answers := p.generateAnswers(questions)
 	questionAnswerPairs := make([]extypes.GeneratedQuestion, 0, len(questions))
-	for _, question := range questions {
+	for i, question := range questions {
+		answer := answerForQuestion(answers, question)
+		log.Printf("Answer %d: %s", i+1, crop(answer))
 		questionAnswerPairs = append(questionAnswerPairs, extypes.GeneratedQuestion{
 			Question:  question,
-			Answer:    answerForQuestion(answers, question),
+			Answer:    answer,
 			Reasoning: topic,
 		})
 	}
@@ -164,26 +174,23 @@ func (p *GenerateQuestionsPipeline) generateAnswers(questions []string) map[stri
 		},
 	)
 
-	result, err := program.Execute(context.Background(), input)
+	result, err := askLLM(program, input, fmt.Sprintf("generating answers for %d questions", len(questions)))
 	if err != nil {
 		log.Printf("Error executing answer program: %v", err)
 		return nil
 	}
-
-	fmt.Printf("Answers: %s\n", result["output_content"])
 
 	answers := parseAnswers(questions, result["output_content"])
 	if len(answers) == 0 {
 		log.Printf("Answer generation returned no usable answers, retrying with a stricter prompt")
 		input["input_prompt"] = "Generate the correct answer for each question. Your response must start with OutputContent: followed by a JSON object whose keys are the questions and whose values are the answers."
 
-		result, err = program.Execute(context.Background(), input)
+		result, err = askLLM(program, input, fmt.Sprintf("retrying answers for %d questions", len(questions)))
 		if err != nil {
 			log.Printf("Error executing answer retry program: %v", err)
 			return nil
 		}
 
-		fmt.Printf("Retry Answers: %s\n", result["output_content"])
 		answers = parseAnswers(questions, result["output_content"])
 		if len(answers) == 0 {
 			log.Printf("Answer generation failed, questions will be exported without answers")
@@ -191,6 +198,34 @@ func (p *GenerateQuestionsPipeline) generateAnswers(questions []string) map[stri
 	}
 
 	return answers
+}
+
+// askLLM runs the program and logs the request and a cropped response so that the
+// traffic between the app and the LLM stays visible in the server log.
+func askLLM(program core.Program, input map[string]interface{}, description string) (map[string]interface{}, error) {
+	log.Printf("LLM request: %s", description)
+
+	start := time.Now()
+	result, err := program.Execute(context.Background(), input)
+	elapsed := time.Since(start).Round(time.Millisecond)
+	if err != nil {
+		log.Printf("LLM failed after %s", elapsed)
+		return nil, err
+	}
+
+	log.Printf("LLM response after %s: %s", elapsed, crop(result["output_content"]))
+	return result, nil
+}
+
+// crop renders a value as a single log-friendly line of at most cropLength characters.
+func crop(value any) string {
+	text := normalizeTextWhitespace(fmt.Sprint(value))
+
+	runes := []rune(text)
+	if len(runes) <= cropLength {
+		return text
+	}
+	return string(runes[:cropLength]) + "..."
 }
 
 func parseAnswers(questions []string, value any) map[string]string {
