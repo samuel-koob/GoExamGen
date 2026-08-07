@@ -7,6 +7,7 @@ services:
       MODEL: ${MODEL}
       LLM_BASE_URL: ${LLM_BASE_URL}
       PROVIDER: ${PROVIDER}
+      LLM_API_KEY: ${LLM_API_KEY:-}
     ports:
       - "${PORT:-8081}:${PORT:-8081}"
     extra_hosts:

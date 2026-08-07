@@ -24,7 +24,7 @@ go run .
 
 Then open `http://localhost:8081`.
 
-# Docker Specifics
+## Docker Specifics
 
 To run with Docker Compose:
 
@@ -32,9 +32,28 @@ To run with Docker Compose:
 docker compose up --build
 ```
 
+`docker-compose.yml` reads the settings through `env_file`, so it uses the same `.env` file as `go run .`.
+
 When the LLM server runs on the host machine, set `LLM_BASE_URL` to a Docker-reachable host URL, for example `http://host.docker.internal:11434` for Ollama.
 
-Building an image is done by `docker buildx build -t goexamgen:latest --force-rm --provenance=false --sbom=false -f Dockerfile .`
+Building the image without Compose:
+
+```powershell
+docker buildx build -t goexamgen:latest --force-rm --provenance=false --sbom=false -f Dockerfile .
+```
+
+### docker-compose.git.yml
+
+Use this file for deployments straight from the Git repository, for example in Portainer, where no `.env` file exists next to the Compose file:
+
+```powershell
+docker compose -f docker-compose.git.yml up --build
+```
+
+The differences to `docker-compose.yml`:
+
+- Instead of an `env_file`, each setting is passed explicitly from the environment of whoever runs Compose. Define `MODEL`, `LLM_BASE_URL` and `PROVIDER` in the deployment's environment-variable settings, or export them in your shell before starting Compose. `PORT` defaults to `8081` and `LLM_API_KEY` may stay unset.
+- `pull_policy: build` makes Compose build the image from the repository instead of looking for a prebuilt one in a registry.
 
 ## Dependencies
 
