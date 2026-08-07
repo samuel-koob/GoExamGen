@@ -4,6 +4,9 @@ services:
     pull_policy: build
     environment:
       PORT: ${PORT:-8081}
+      MODEL: ${MODEL}
+      LLM_BASE_URL: ${LLM_BASE_URL}
+      PROVIDER: ${PROVIDER}
     ports:
       - "${PORT:-8081}:${PORT:-8081}"
     extra_hosts:
