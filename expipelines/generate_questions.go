@@ -166,13 +166,36 @@ func (p *GenerateQuestionsPipeline) generateAnswers(questions []string) map[stri
 
 	result, err := program.Execute(context.Background(), input)
 	if err != nil {
-		log.Fatalf("Error executing answer program: %v", err)
+		log.Printf("Error executing answer program: %v", err)
+		return nil
 	}
 
 	fmt.Printf("Answers: %s\n", result["output_content"])
 
-	answers := parseStringMap(result["output_content"])
-	if orderedAnswers := parseStringList(result["output_content"]); len(answers) == 0 && len(orderedAnswers) > 0 {
+	answers := parseAnswers(questions, result["output_content"])
+	if len(answers) == 0 {
+		log.Printf("Answer generation returned no usable answers, retrying with a stricter prompt")
+		input["input_prompt"] = "Generate the correct answer for each question. Your response must start with OutputContent: followed by a JSON object whose keys are the questions and whose values are the answers."
+
+		result, err = program.Execute(context.Background(), input)
+		if err != nil {
+			log.Printf("Error executing answer retry program: %v", err)
+			return nil
+		}
+
+		fmt.Printf("Retry Answers: %s\n", result["output_content"])
+		answers = parseAnswers(questions, result["output_content"])
+		if len(answers) == 0 {
+			log.Printf("Answer generation failed, questions will be exported without answers")
+		}
+	}
+
+	return answers
+}
+
+func parseAnswers(questions []string, value any) map[string]string {
+	answers := parseStringMap(value)
+	if orderedAnswers := parseStringList(value); len(answers) == 0 && len(orderedAnswers) > 0 {
 		answers = mapAnswersByQuestionOrder(questions, orderedAnswers)
 	}
 	return mapIndexedAnswersToQuestions(questions, answers)

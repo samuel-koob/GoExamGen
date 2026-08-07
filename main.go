@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/XiaoConstantine/dspy-go/pkg/core"
 	"github.com/XiaoConstantine/dspy-go/pkg/llms"
@@ -61,7 +62,14 @@ func main() {
 		core.SetDefaultLLM(llm)
 
 	case "llamacpp":
-		llm, llmerr := llms.NewLlamacppLLM(LLM_BASE_URL)
+		// Use the OpenAI-compatible chat endpoint instead of llama.cpp's raw /completion
+		llm, llmerr := llms.NewOpenAICompatible(
+			"llamacpp",
+			core.ModelID(MODEL),
+			chatBaseURL(LLM_BASE_URL),
+			llms.WithAPIKey(envOrDefault("LLM_API_KEY", "-")),
+			llms.WithOpenAITimeout(10*time.Minute),
+		)
 		if llmerr != nil {
 			log.Fatalf("Failed to create LLM: %v", llmerr)
 			os.Exit(1)
@@ -237,6 +245,12 @@ func saveUploadedPDF(r *http.Request) (string, func(), error) {
 	}
 
 	return tempFile.Name(), cleanup, nil
+}
+
+func chatBaseURL(baseURL string) string {
+	url := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	url = strings.TrimSuffix(url, "/v1")
+	return strings.TrimRight(url, "/")
 }
 
 func envOrDefault(name string, fallback string) string {
