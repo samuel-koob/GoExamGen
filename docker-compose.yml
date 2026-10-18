@@ -9,3 +9,10 @@ services:
       - "${PORT:-8081}:${PORT:-8081}"
     extra_hosts:
       - "host.docker.internal:host-gateway"
+    networks:
+      - llamacpp_default
+    
+networks:
+  llamacpp_default:
+    external: true
+

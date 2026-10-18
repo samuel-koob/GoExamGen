@@ -73,7 +73,7 @@ func (p *GenerateQuestionsPipeline) Execute() []extypes.GeneratedQuestion {
 	if err != nil {
 		log.Fatalf("Error encoding input content: %v", err)
 	}
-	questionTypes, err := json.Marshal(p.QuestionTypes)
+	encodedQuestionTypes, err := json.Marshal(p.QuestionTypes)
 	if err != nil {
 		log.Fatalf("Error encoding question types: %v", err)
 	}
@@ -84,7 +84,7 @@ func (p *GenerateQuestionsPipeline) Execute() []extypes.GeneratedQuestion {
 		"input_prompt":   "Generate possible exam questions from the provided context.",
 		"num_questions":  p.QuestionCount,
 		"language":       p.QuizLanguage,
-		"question_types": string(questionTypes),
+		"question_types": string(encodedQuestionTypes),
 	}
 
 	program := core.NewProgram(
@@ -102,10 +102,10 @@ func (p *GenerateQuestionsPipeline) Execute() []extypes.GeneratedQuestion {
 	topic := cleanTopic(result["topic"])
 	log.Printf("Topic: %s", crop(topic))
 
-	questions := parseStringList(result["output_content"])
-	if len(questions) == 0 {
-		log.Printf("No questions could be parsed from the response, retrying with a stricter prompt")
-		input["input_prompt"] = "Generate possible exam questions from the provided context. Your response must start with OutputContent: followed by a JSON array of exactly the requested number of question strings, then Topic: followed by a short title."
+	generatedQuestions := parseGeneratedQuestions(result["output_content"])
+	if len(generatedQuestions) == 0 {
+		log.Printf("No typed questions could be parsed from the response, retrying with a stricter prompt")
+		input["input_prompt"] = "Generate possible exam questions from the provided context. Your response must start with OutputContent: followed by a JSON array of exactly the requested number of objects, each with a type matching one requested question type and a question field. Put every multiple-choice option on a separate line. Then include Topic: followed by a short title."
 		result, err = askLLM(program, input, fmt.Sprintf("retrying %d questions in %s", p.QuestionCount, p.QuizLanguage))
 		if err != nil {
 			log.Fatalf("Error executing retry program: %v", err)
@@ -114,42 +114,39 @@ func (p *GenerateQuestionsPipeline) Execute() []extypes.GeneratedQuestion {
 		topic = cleanTopic(result["topic"])
 		log.Printf("Topic: %s", crop(topic))
 
-		questions = parseStringList(result["output_content"])
-		if len(questions) == 0 {
-			log.Printf("Question generation failed, no questions were parsed")
+		generatedQuestions = parseGeneratedQuestions(result["output_content"])
+		if len(generatedQuestions) == 0 {
+			log.Printf("Question generation failed, no typed questions were parsed")
 			return nil
 		}
 	}
 
-	for i, question := range questions {
-		log.Printf("Question %d: %s", i+1, crop(question))
+	questions := make([]string, len(generatedQuestions))
+	questionTypes := make([]string, len(generatedQuestions))
+	for i, question := range generatedQuestions {
+		questions[i] = question.Question
+		questionTypes[i] = question.QuestionType
+		log.Printf("Question %d (%s): %s", i+1, question.QuestionType, crop(question.Question))
 	}
 
-	answers := p.generateAnswers(questions)
+	answers := p.generateAnswers(questions, questionTypes)
 	questionAnswerPairs := make([]extypes.GeneratedQuestion, 0, len(questions))
 	for i, question := range questions {
 		answer := answerForQuestion(answers, question)
 		log.Printf("Answer %d: %s", i+1, crop(answer))
 		questionAnswerPairs = append(questionAnswerPairs, extypes.GeneratedQuestion{
-			Question:  question,
-			Answer:    answer,
-			Reasoning: topic,
+			Question:     question,
+			QuestionType: questionTypes[i],
+			Answer:       answer,
+			Reasoning:    topic,
 		})
 	}
 
 	return questionAnswerPairs
 }
 
-func (p *GenerateQuestionsPipeline) generateAnswers(questions []string) map[string]string {
+func (p *GenerateQuestionsPipeline) generateAnswers(questions []string, questionTypes []string) map[string]string {
 	answerPredictor := modules.NewPredict(exsignatures.GenerateAnswersSignature).WithTextOutput()
-	questionTypes := make([]string, len(questions))
-	for i := range questionTypes {
-		if len(p.QuestionTypes) == 1 {
-			questionTypes[i] = p.QuestionTypes[0]
-			continue
-		}
-		questionTypes[i] = strings.Join(p.QuestionTypes, ", ")
-	}
 
 	inputContent, err := json.Marshal(questions)
 	if err != nil {
@@ -181,9 +178,9 @@ func (p *GenerateQuestionsPipeline) generateAnswers(questions []string) map[stri
 	}
 
 	answers := parseAnswers(questions, result["output_content"])
-	if len(answers) == 0 {
+	if !hasAnswerForEveryQuestion(questions, answers) {
 		log.Printf("Answer generation returned no usable answers, retrying with a stricter prompt")
-		input["input_prompt"] = "Generate the correct answer for each question. Your response must start with OutputContent: followed by a JSON object whose keys are the questions and whose values are the answers."
+		input["input_prompt"] = "Generate one non-empty answer per input question in the same order. Your response must start with OutputContent: followed by a JSON array of answer strings."
 
 		result, err = askLLM(program, input, fmt.Sprintf("retrying answers for %d questions", len(questions)))
 		if err != nil {
@@ -192,8 +189,8 @@ func (p *GenerateQuestionsPipeline) generateAnswers(questions []string) map[stri
 		}
 
 		answers = parseAnswers(questions, result["output_content"])
-		if len(answers) == 0 {
-			log.Printf("Answer generation failed, questions will be exported without answers")
+		if !hasAnswerForEveryQuestion(questions, answers) {
+			log.Printf("Answer generation returned incomplete results; some questions will be exported without answers")
 		}
 	}
 
@@ -234,6 +231,60 @@ func parseAnswers(questions []string, value any) map[string]string {
 		answers = mapAnswersByQuestionOrder(questions, orderedAnswers)
 	}
 	return mapIndexedAnswersToQuestions(questions, answers)
+}
+
+func hasAnswerForEveryQuestion(questions []string, answers map[string]string) bool {
+	for _, question := range questions {
+		if answerForQuestion(answers, question) == "" {
+			return false
+		}
+	}
+	return true
+}
+
+func parseGeneratedQuestions(value any) []extypes.GeneratedQuestion {
+	var items []any
+	switch typed := value.(type) {
+	case []any:
+		items = typed
+	case []string:
+		items = make([]any, len(typed))
+		for i, item := range typed {
+			items[i] = item
+		}
+	case string:
+		if err := json.Unmarshal([]byte(typed), &items); err != nil {
+			return nil
+		}
+	default:
+		return nil
+	}
+
+	questions := make([]extypes.GeneratedQuestion, 0, len(items))
+	for _, item := range items {
+		var object map[string]any
+		switch typed := item.(type) {
+		case map[string]any:
+			object = typed
+		case string:
+			if err := json.Unmarshal([]byte(typed), &object); err != nil {
+				return nil
+			}
+		default:
+			return nil
+		}
+
+		questionType := strings.TrimSpace(firstObjectString(object, "type", "question_type", "questionType"))
+		questionText := questionTextFromObject(object)
+		if questionType == "" || questionText == "" {
+			return nil
+		}
+		questions = append(questions, extypes.GeneratedQuestion{
+			Question:     questionText,
+			QuestionType: questionType,
+		})
+	}
+	return questions
 }
 
 func parseStringList(value any) []string {

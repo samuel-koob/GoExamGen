@@ -2,6 +2,7 @@ package expdf
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 
 	"codeberg.org/go-pdf/fpdf"
@@ -14,6 +15,8 @@ const (
 	answerLineHeight = 9.0
 	questionGap      = 5.0
 )
+
+var multipleChoiceOptionPattern = regexp.MustCompile(`(?:^|\s)(?:\(([A-Da-d])\)|([A-Da-d])[.)])\s+`)
 
 // WriteQuestionsPDF writes an exam-style PDF with questions, a blank separator page,
 // and then the same questions with answers.
@@ -74,10 +77,11 @@ func addHeader(pdf *fpdf.Fpdf, title string, includeAnswers bool) {
 }
 
 func addQuestion(pdf *fpdf.Fpdf, number int, question extypes.GeneratedQuestion, includeAnswer bool) {
-	ensureQuestionStartSpace(pdf, includeAnswer)
+	ensureQuestionStartSpace(pdf, includeAnswer, question)
 
 	pdf.SetFont("Helvetica", "", 12)
-	pdf.MultiCell(0, lineHeight, normalizeText(fmt.Sprintf("%d. %s", number, question.Question)), "", "L", false)
+	questionText := formatMultipleChoiceQuestion(question.Question)
+	pdf.MultiCell(0, lineHeight, normalizeText(fmt.Sprintf("%d. %s", number, questionText)), "", "L", false)
 
 	if includeAnswer {
 		pdf.Ln(1)
@@ -87,18 +91,20 @@ func addQuestion(pdf *fpdf.Fpdf, number int, question extypes.GeneratedQuestion,
 		return
 	}
 
-	addAnswerLine(pdf)
+	if shouldDrawAnswerLine(question) {
+		addAnswerLine(pdf)
+	}
 	pdf.Ln(questionGap)
 }
 
-func ensureQuestionStartSpace(pdf *fpdf.Fpdf, includeAnswer bool) {
+func ensureQuestionStartSpace(pdf *fpdf.Fpdf, includeAnswer bool, question extypes.GeneratedQuestion) {
 	_, pageHeight := pdf.GetPageSize()
 	_, _, _, bottomMargin := pdf.GetMargins()
 
 	neededHeight := lineHeight + questionGap
 	if includeAnswer {
 		neededHeight += lineHeight
-	} else {
+	} else if shouldDrawAnswerLine(question) {
 		neededHeight += answerLineHeight
 	}
 
@@ -114,6 +120,34 @@ func addAnswerLine(pdf *fpdf.Fpdf) {
 
 	pdf.Line(left, y, pageWidth-right, y)
 	pdf.Ln(answerLineHeight)
+}
+
+func shouldDrawAnswerLine(question extypes.GeneratedQuestion) bool {
+	questionType := strings.ToLower(strings.TrimSpace(question.QuestionType))
+	return questionType == "" || questionType == strings.ToLower(extypes.ShortFreetext) || questionType == "short answer" || questionType == "free text"
+}
+
+func formatMultipleChoiceQuestion(question string) string {
+	matches := multipleChoiceOptionPattern.FindAllStringSubmatchIndex(question, -1)
+	if len(matches) < 2 {
+		return question
+	}
+
+	formatted := []string{strings.TrimSpace(question[:matches[0][0]])}
+	for i, match := range matches {
+		labelStart, labelEnd := match[2], match[3]
+		if labelStart == -1 {
+			labelStart, labelEnd = match[4], match[5]
+		}
+		optionEnd := len(question)
+		if i+1 < len(matches) {
+			optionEnd = matches[i+1][0]
+		}
+		optionText := strings.TrimSpace(question[match[1]:optionEnd])
+		formatted = append(formatted, fmt.Sprintf("%s) %s", question[labelStart:labelEnd], optionText))
+	}
+
+	return strings.Join(formatted, "\n")
 }
 
 func normalizeText(text string) string {

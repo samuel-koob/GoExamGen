@@ -18,6 +18,39 @@ func TestParseStringListUsesFirstJSONArray(t *testing.T) {
 	}
 }
 
+func TestParseGeneratedQuestionsPreservesTypeAndOptions(t *testing.T) {
+	input := `[
+		{"type":"Multiple Choice","question":"Which option is correct?","options":["Wrong","Right"]},
+		{"type":"True/False (Boolean)","question":"This statement is true."},
+		{"type":"Short Written Free Text","question":"Explain why."}
+	]`
+
+	got := parseGeneratedQuestions(input)
+	want := []struct {
+		question string
+		kind     string
+	}{
+		{"Which option is correct?\nA. Wrong\nB. Right", "Multiple Choice"},
+		{"This statement is true.", "True/False (Boolean)"},
+		{"Explain why.", "Short Written Free Text"},
+	}
+
+	if len(got) != len(want) {
+		t.Fatalf("parseGeneratedQuestions() returned %d questions, want %d", len(got), len(want))
+	}
+	for i, question := range got {
+		if question.Question != want[i].question || question.QuestionType != want[i].kind {
+			t.Errorf("question %d = (%q, %q), want (%q, %q)", i+1, question.Question, question.QuestionType, want[i].question, want[i].kind)
+		}
+	}
+}
+
+func TestParseGeneratedQuestionsRequiresType(t *testing.T) {
+	if got := parseGeneratedQuestions(`[{"question":"Untyped question?"}]`); got != nil {
+		t.Fatalf("parseGeneratedQuestions() = %#v, want nil for an untyped question", got)
+	}
+}
+
 func TestParseStringListExtractsQuestionObjects(t *testing.T) {
 	input := `["{\"question\":\"Question one?\",\"type\":\"True/False\"}", "{\"question\":\"Question two?\",\"type\":\"True/False\"}"]`
 
@@ -72,6 +105,30 @@ func TestAnswerForQuestionMatchesMultipleChoiceStem(t *testing.T) {
 
 	if got != want {
 		t.Fatalf("answerForQuestion() = %q, want %q", got, want)
+	}
+}
+
+func TestParseAnswersMapsOrderedArrayToQuestions(t *testing.T) {
+	questions := []string{"First question?", "Second question?"}
+	got := parseAnswers(questions, `[
+		"Answer to the first question",
+		"Answer to the second question"
+	]`)
+	want := map[string]string{
+		"First question?":  "Answer to the first question",
+		"Second question?": "Answer to the second question",
+	}
+
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("parseAnswers() = %#v, want %#v", got, want)
+	}
+}
+
+func TestHasAnswerForEveryQuestionRequiresQuestionMatches(t *testing.T) {
+	questions := []string{"First question?", "Second question?"}
+	answers := map[string]string{"unmatched key": "Some answer"}
+	if hasAnswerForEveryQuestion(questions, answers) {
+		t.Fatal("hasAnswerForEveryQuestion() = true for unmatched answer keys")
 	}
 }
 

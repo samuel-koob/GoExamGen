@@ -34,6 +34,44 @@ func TestWriteQuestionsPDF(t *testing.T) {
 	}
 }
 
+func TestShouldDrawAnswerLineOnlyForFreeText(t *testing.T) {
+	tests := []struct {
+		name         string
+		questionType string
+		want         bool
+	}{
+		{name: "multiple choice", questionType: extypes.MultipleChoice, want: false},
+		{name: "true false", questionType: extypes.TrueFalse, want: false},
+		{name: "free text", questionType: extypes.ShortFreetext, want: true},
+		{name: "legacy question without type", want: true},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			got := shouldDrawAnswerLine(extypes.GeneratedQuestion{QuestionType: test.questionType})
+			if got != test.want {
+				t.Errorf("shouldDrawAnswerLine() = %t, want %t", got, test.want)
+			}
+		})
+	}
+}
+
+func TestFormatMultipleChoiceQuestionPutsOptionsOnSeparateLines(t *testing.T) {
+	question := "Which option is correct? A) First answer B) Second answer C) Third answer"
+	want := "Which option is correct?\nA) First answer\nB) Second answer\nC) Third answer"
+
+	if got := formatMultipleChoiceQuestion(question); got != want {
+		t.Errorf("formatMultipleChoiceQuestion() = %q, want %q", got, want)
+	}
+}
+
+func TestFormatMultipleChoiceQuestionPreservesQuestionWithoutMultipleOptions(t *testing.T) {
+	question := "Is this statement true? A) Yes"
+	if got := formatMultipleChoiceQuestion(question); got != question {
+		t.Errorf("formatMultipleChoiceQuestion() = %q, want %q", got, question)
+	}
+}
+
 func TestWriteQuestionsPDFWithManyLongQuestions(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "many-questions.pdf")
 	longQuestion := strings.Repeat("Explain how prompt repetition affects model behavior and why this matters for exam question generation. ", 4)

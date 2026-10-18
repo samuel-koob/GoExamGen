@@ -7,7 +7,8 @@ const (
 )
 
 type GeneratedQuestion struct {
-	Question  string
-	Answer    string
-	Reasoning string
+	Question     string
+	QuestionType string
+	Answer       string
+	Reasoning    string
 }

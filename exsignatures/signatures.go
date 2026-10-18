@@ -49,7 +49,7 @@ var GenerateQuestionsSignature core.Signature = core.NewSignature(
 	},
 	[]core.OutputField{
 		{Field: core.NewField("output_content", core.WithCustomPrefix("OutputContent:"), core.WithDescription(
-			"JSON array of strings containing newly generated possible exam questions. Return only the JSON array in this field. Every Multiple Choice item must include the question and all answer options in the same string.",
+			"JSON array of objects containing newly generated exam questions. Each object must have a type field matching one of the requested question types and a question field containing the full question. Every Multiple Choice question and its answer options must be in the same question field, with each option on a separate line.",
 		))},
 		{Field: core.NewField("topic", core.WithCustomPrefix("Topic:"), core.WithDescription(
 			"Short Title for the generated set of questions.",
@@ -58,11 +58,11 @@ var GenerateQuestionsSignature core.Signature = core.NewSignature(
 ).WithInstruction(`Generate new possible exam questions based on the prior questions, domain context, and task prompt.
 You must produce both output fields. Start your response exactly like this:
 OutputContent:
-<JSON array of strings with exactly num_questions questions>
+<JSON array of objects with exactly num_questions questions; each object has "type" and "question" fields>
 Topic:
 <short title>
 Do not omit OutputContent.
-Every Multiple Choice question must include all answer options directly in the question text, for example: "Question? A) ... B) ... C) ... D) ...".`)
+Each type must exactly match one of the requested question_types. Every Multiple Choice question must include all answer options directly in its question field, with each option on a separate line.`)
 
 var GenerateAnswersSignature core.Signature = core.NewSignature(
 	[]core.InputField{
@@ -81,7 +81,7 @@ var GenerateAnswersSignature core.Signature = core.NewSignature(
 	},
 	[]core.OutputField{
 		{Field: core.NewField("output_content", core.WithCustomPrefix("OutputContent:"), core.WithDescription(
-			"JSON object containing Question: Answer key-value pairs. The key must be the generated question, while the value should be the fitting answer for that question. Return only the JSON object in this field.",
+			"JSON array of answer strings in the same order as the input questions. Include exactly one non-empty answer for each question.",
 		))},
 	},
 ).WithInstruction(`Generate correct answers for the provided questions using the given domain context.
@@ -89,4 +89,4 @@ You must provide one non-empty answer for every input question.
 For Multiple Choice questions, include the correct option label and answer text if available, for example "(B) Prompt repetition".
 Return exactly this section:
 OutputContent:
-<JSON object where each key is a question and each value is its answer>`)
+<JSON array of answer strings in the same order as the input questions>`)
