@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"fmt"
 	"html/template"
 	"io"
@@ -59,6 +60,12 @@ func main() {
 			log.Fatalf("Failed to create LLM: %v", llmerr)
 			os.Exit(1)
 		}
+		client := llm.GetHTTPClient()
+		baseTransport := client.Transport
+		if baseTransport == nil {
+			baseTransport = http.DefaultTransport
+		}
+		client.Transport = llmErrorLoggingTransport{base: baseTransport}
 		core.SetDefaultLLM(llm)
 
 	case "llamacpp":
@@ -67,6 +74,7 @@ func main() {
 			"llamacpp",
 			core.ModelID(MODEL),
 			chatBaseURL(LLM_BASE_URL),
+			llms.WithOpenAIPath(chatAPIPath(os.Getenv("LLM_API_PATH"))),
 			llms.WithAPIKey(envOrDefault("LLM_API_KEY", "-")),
 			llms.WithOpenAITimeout(10*time.Minute),
 		)
@@ -251,6 +259,43 @@ func chatBaseURL(baseURL string) string {
 	url := strings.TrimRight(strings.TrimSpace(baseURL), "/")
 	url = strings.TrimSuffix(url, "/v1")
 	return strings.TrimRight(url, "/")
+}
+
+func chatAPIPath(path string) string {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return "/v1/chat/completions"
+	}
+	if !strings.HasPrefix(path, "/") {
+		path = "/" + path
+	}
+	return path
+}
+
+type llmErrorLoggingTransport struct {
+	base http.RoundTripper
+}
+
+func (t llmErrorLoggingTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	response, err := t.base.RoundTrip(request)
+	if err != nil || response.StatusCode < http.StatusBadRequest {
+		return response, err
+	}
+
+	const maxErrorBodyBytes = 1024
+	body, readErr := io.ReadAll(io.LimitReader(response.Body, maxErrorBodyBytes))
+	response.Body = io.NopCloser(io.MultiReader(bytes.NewReader(body), response.Body))
+	if readErr != nil {
+		log.Printf("LLM endpoint returned HTTP %d; could not read response body: %v", response.StatusCode, readErr)
+		return response, nil
+	}
+
+	message := strings.TrimSpace(string(body))
+	if len(body) == maxErrorBodyBytes {
+		message += "..."
+	}
+	log.Printf("LLM endpoint returned HTTP %d: %s", response.StatusCode, message)
+	return response, nil
 }
 
 func envOrDefault(name string, fallback string) string {

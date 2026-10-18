@@ -10,9 +10,10 @@ Create a `.env` file from the `.env.template` file.
 Configure these settings:
 
 - `MODEL`: model name passed to the selected LLM provider, for example an Ollama model such as `llama3.1`, or the model id the llama.cpp server reports.
-- `LLM_BASE_URL`: base URL for the LLM server. For Ollama this is usually `http://localhost:11434`. For `llamacpp` this is the server root, for example `http://localhost:8080`; a trailing `/v1` is accepted and stripped, because the app calls the OpenAI-compatible `/v1/chat/completions` endpoint so the model's chat template is applied.
+- `LLM_BASE_URL`: base URL for the LLM server. For Ollama this is usually `http://localhost:11434`. For `llamacpp`, use the server origin, for example `http://localhost:8080`; a trailing `/v1` is accepted and stripped.
+- `LLM_API_PATH`: chat completion route for the `llamacpp` OpenAI-compatible client. Defaults to `/v1/chat/completions`; for Open WebUI, use `/api/chat/completions` and set `LLM_BASE_URL` to the server origin without `/api`.
 - `PROVIDER`: LLM provider to use. Supported values are `ollama` and `llamacpp`.
-- `LLM_API_KEY`: optional bearer token, only needed when the `llamacpp` server was started with `--api-key`.
+- `LLM_API_KEY`: optional bearer token sent with `llamacpp` requests, for example when the server requires an API key.
 - `PORT`: optional HTTP port for the web app. Defaults to `8081` when unset.
 
 Install dependencies and run the app:
@@ -52,7 +53,7 @@ docker compose -f docker-compose.git.yml up --build
 
 The differences to `docker-compose.yml`:
 
-- Instead of an `env_file`, each setting is passed explicitly from the environment of whoever runs Compose. Define `MODEL`, `LLM_BASE_URL` and `PROVIDER` in the deployment's environment-variable settings, or export them in your shell before starting Compose. `PORT` defaults to `8081` and `LLM_API_KEY` may stay unset.
+- Instead of an `env_file`, each setting is passed explicitly from the environment of whoever runs Compose. Define `MODEL`, `LLM_BASE_URL` and `PROVIDER` in the deployment's environment-variable settings, or export them in your shell before starting Compose. `LLM_API_PATH` defaults to `/v1/chat/completions`; `PORT` defaults to `8081` and `LLM_API_KEY` may stay unset.
 - `pull_policy: build` makes Compose build the image from the repository instead of looking for a prebuilt one in a registry.
 
 ## Dependencies
