@@ -2,6 +2,8 @@ package expdf
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 
@@ -28,12 +30,33 @@ func WriteQuestionsPDF(path string, topic string, questions []extypes.GeneratedQ
 	pdf.SetAutoPageBreak(true, pageMargin)
 	pdf.SetTitle(topic, true)
 	pdf.SetAuthor("GoExamGen", true)
+	pdf.SetFont(fontFamily(pdf), "", 12)
 
 	addQuestionsPage(pdf, topic, questions, false)
 	pdf.AddPage()
 	addQuestionsPage(pdf, topic, questions, true)
 
 	return pdf.OutputFileAndClose(path)
+}
+
+// unicodeFontDir is where Debian's fonts-unfonts-core package (installed in the Docker image) puts UnDotum.
+// UnDotum covers Hangul, ÄÖÜäöüß and §; NanumGothic was rejected because it lacks Ä and Ö.
+var unicodeFontDir = "/usr/share/fonts/truetype/unfonts-core"
+
+// fontFamily registers UnDotum when installed, else falls back to Helvetica (no umlauts, §, Hangul).
+func fontFamily(pdf *fpdf.Fpdf) string {
+	// Read the bytes ourselves: fpdf's AddUTF8Font prefixes its font dir, breaking absolute paths.
+	regular, err := os.ReadFile(filepath.Join(unicodeFontDir, "UnDotum.ttf"))
+	if err != nil {
+		return "Helvetica"
+	}
+	bold, err := os.ReadFile(filepath.Join(unicodeFontDir, "UnDotumBold.ttf"))
+	if err != nil {
+		return "Helvetica"
+	}
+	pdf.AddUTF8FontFromBytes("UnDotum", "", regular)
+	pdf.AddUTF8FontFromBytes("UnDotum", "B", bold)
+	return "UnDotum"
 }
 
 func resolvedTopic(topic string, questions []extypes.GeneratedQuestion) string {
@@ -67,11 +90,11 @@ func addHeader(pdf *fpdf.Fpdf, title string, includeAnswers bool) {
 		subtitle = "Questions and Answers"
 	}
 
-	pdf.SetFont("Helvetica", "B", 18)
+	pdf.SetFont("", "B", 18)
 	pdf.MultiCell(0, 9, normalizeText(title), "", "L", false)
 	pdf.Ln(3)
 
-	pdf.SetFont("Helvetica", "", 12)
+	pdf.SetFont("", "", 12)
 	pdf.Cell(0, 7, subtitle)
 	pdf.Ln(12)
 }
@@ -79,13 +102,13 @@ func addHeader(pdf *fpdf.Fpdf, title string, includeAnswers bool) {
 func addQuestion(pdf *fpdf.Fpdf, number int, question extypes.GeneratedQuestion, includeAnswer bool) {
 	ensureQuestionStartSpace(pdf, includeAnswer, question)
 
-	pdf.SetFont("Helvetica", "", 12)
+	pdf.SetFont("", "", 12)
 	questionText := formatMultipleChoiceQuestion(question.Question)
 	pdf.MultiCell(0, lineHeight, normalizeText(fmt.Sprintf("%d. %s", number, questionText)), "", "L", false)
 
 	if includeAnswer {
 		pdf.Ln(1)
-		pdf.SetFont("Helvetica", "B", 11)
+		pdf.SetFont("", "B", 11)
 		pdf.MultiCell(0, lineHeight, normalizeText("Answer: "+question.Answer), "", "L", false)
 		pdf.Ln(questionGap)
 		return

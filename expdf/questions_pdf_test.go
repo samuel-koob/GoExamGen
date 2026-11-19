@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ledongthuc/pdf"
 	"github.com/sam-k0/goexamgen/extypes"
 )
 
@@ -97,5 +98,34 @@ func TestWriteQuestionsPDFWithManyLongQuestions(t *testing.T) {
 	pageCount := bytes.Count(content, []byte("/Type /Page"))
 	if pageCount < 4 {
 		t.Fatalf("expected multiple pages, got %d page objects", pageCount)
+	}
+}
+
+func TestWriteQuestionsPDFUnicode(t *testing.T) {
+	if _, err := os.Stat(filepath.Join(unicodeFontDir, "UnDotum.ttf")); err != nil {
+		t.Skip("fonts-unfonts-core not installed; Helvetica fallback cannot encode these characters")
+	}
+	path := filepath.Join(t.TempDir(), "unicode.pdf")
+	// No Hangul: ledongthuc/pdf cannot decode 2-byte CIDs (poppler extracts it fine).
+	want := "Prüfung äöü ÄÖÜ ß § 12 BGB"
+	questions := []extypes.GeneratedQuestion{{Question: want, Answer: want}}
+
+	if err := WriteQuestionsPDF(path, "Unicode", questions); err != nil {
+		t.Fatalf("WriteQuestionsPDF() error = %v", err)
+	}
+
+	f, r, err := pdf.Open(path)
+	if err != nil {
+		t.Fatalf("open PDF: %v", err)
+	}
+	defer f.Close()
+	text, err := r.Page(1).GetPlainText(nil)
+	if err != nil {
+		t.Fatalf("extract text: %v", err)
+	}
+	for _, word := range strings.Fields(want) {
+		if !strings.Contains(text, word) {
+			t.Errorf("PDF text missing %q; got %q", word, text)
+		}
 	}
 }
