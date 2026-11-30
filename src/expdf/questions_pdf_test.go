@@ -9,20 +9,20 @@ import (
 	"testing"
 
 	"github.com/ledongthuc/pdf"
-	"github.com/sam-k0/goexamgen/extypes"
+	"github.com/sam-k0/goexamgen/src/extypes"
 )
 
 func TestWriteQuestionsPDF(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "questions.pdf")
 	questions := []extypes.GeneratedQuestion{
 		{
-			Question:  "What is prompt repetition?",
-			Answer:    "Repeating the input prompt.",
-			Reasoning: "Prompt Repetition",
+			Question:    "What is prompt repetition?",
+			Answer:      "Repeating the input prompt.",
+			SourcePages: []int{3},
 		},
 	}
 
-	if err := WriteQuestionsPDF(path, "", questions); err != nil {
+	if err := WriteQuestionsPDF(path, "Prompt Repetition", questions); err != nil {
 		t.Fatalf("WriteQuestionsPDF() error = %v", err)
 	}
 
@@ -80,9 +80,9 @@ func TestWriteQuestionsPDFWithManyLongQuestions(t *testing.T) {
 	questions := make([]extypes.GeneratedQuestion, 45)
 	for i := range questions {
 		questions[i] = extypes.GeneratedQuestion{
-			Question:  fmt.Sprintf("%s Case %d.", longQuestion, i+1),
-			Answer:    "It improves the model's access to prompt context without changing the required answer format.",
-			Reasoning: "Prompt Repetition",
+			Question:    fmt.Sprintf("%s Case %d.", longQuestion, i+1),
+			Answer:      "It improves the model's access to prompt context without changing the required answer format.",
+			SourcePages: []int{i + 1},
 		}
 	}
 

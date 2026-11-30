@@ -9,6 +9,8 @@ services:
       LLM_API_PATH: ${LLM_API_PATH:-/v1/chat/completions}
       PROVIDER: ${PROVIDER}
       LLM_API_KEY: ${LLM_API_KEY:-}
+      PAGE_FALLBACK: ${PAGE_FALLBACK:-vision}
+      VISION_MODEL: ${VISION_MODEL:-}
     ports:
       - "${PORT:-8081}:${PORT:-8081}"
     extra_hosts:

@@ -2,12 +2,16 @@ package main
 
 import (
 	"bytes"
+	_ "embed"
+	"encoding/json"
+	"flag"
 	"fmt"
 	"html/template"
 	"io"
 	"log"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -17,18 +21,45 @@ import (
 	"github.com/XiaoConstantine/dspy-go/pkg/core"
 	"github.com/XiaoConstantine/dspy-go/pkg/llms"
 	"github.com/joho/godotenv"
-	"github.com/sam-k0/goexamgen/expdf"
-	"github.com/sam-k0/goexamgen/expipelines"
-	"github.com/sam-k0/goexamgen/extypes"
+	"github.com/sam-k0/goexamgen/src/expdf"
+	"github.com/sam-k0/goexamgen/src/expipelines"
+	"github.com/sam-k0/goexamgen/src/extypes"
 )
 
 const maxUploadSize = 64 << 20
 
 var generationMu sync.Mutex
 
-var indexTemplate = template.Must(template.ParseFiles("templates/index.html"))
+// jobProgress is what the page polls from /progress while its upload is processed.
+type jobProgress struct {
+	Step  string `json:"step"`
+	Done  int    `json:"done"`
+	Total int    `json:"total"` // 0 means the step has no countable parts
+}
+
+var (
+	progressMu    sync.Mutex
+	progressByJob = map[string]jobProgress{}
+)
+
+// maxJobIDLength bounds the client-chosen job id kept in progressByJob.
+const maxJobIDLength = 64
+
+// Embedded so the binary runs from any working directory (go run ./src, go test, Docker).
+//
+//go:embed templates/index.html
+var indexHTML string
+
+var indexTemplate = template.Must(template.New("index").Parse(indexHTML))
+
+// pages reads uploads, transcribing pages without a text layer.
+var pages pageReader
 
 func main() {
+	evalPath := flag.String("eval", "", "generate a quiz from this PDF, print the quality report and exit")
+	evalCount := flag.Int("count", 10, "number of questions to generate with -eval")
+	flag.Parse()
+
 	if err := godotenv.Load(); err != nil && !os.IsNotExist(err) {
 		log.Fatal(err)
 	}
@@ -88,9 +119,19 @@ func main() {
 		os.Exit(1)
 	}
 
+	var err error
+	if pages, err = newPageReader(MODEL, LLM_BASE_URL); err != nil {
+		log.Fatal(err)
+	}
+
+	if *evalPath != "" {
+		os.Exit(runEval(*evalPath, *evalCount))
+	}
+
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", handleIndex)
 	mux.HandleFunc("/generate", handleGenerate)
+	mux.HandleFunc("/progress", handleProgress)
 
 	addr := ":" + envOrDefault("PORT", "8081")
 	log.Printf("GoExamGen listening on http://localhost%s", addr)
@@ -145,28 +186,38 @@ func handleGenerate(w http.ResponseWriter, r *http.Request) {
 	}
 	defer cleanup()
 
-	content, err := ReadPdfE(uploadPath)
-	if err != nil {
-		renderIndex(w, "Could not read text from the uploaded PDF.")
-		return
-	}
-	if strings.TrimSpace(content) == "" {
-		renderIndex(w, "The uploaded PDF did not contain extractable text.")
-		return
-	}
+	report, forget := trackProgress(r.FormValue("job"))
+	defer forget()
 
-	generationMu.Lock()
+	// Transcription also calls the LLM, so it runs under the same lock as generation.
+	if !generationMu.TryLock() {
+		report("Waiting for another generation to finish", 0, 0)
+		generationMu.Lock()
+	}
 	defer generationMu.Unlock()
 
-	qagen := expipelines.NewGenerateQuestionsPipeline(
-		content,
+	report("Extracting text", 0, 0)
+	reader := pages
+	reader.progress = func(done, total int) { report("Extracting text", done, total) }
+	deck, err := reader.Read(uploadPath)
+	if err != nil {
+		renderIndex(w, "Could not read the uploaded PDF.")
+		return
+	}
+	if !hasReadableText(deck) {
+		renderIndex(w, "No readable text was found in the uploaded PDF, not even on the rendered pages.")
+		return
+	}
+
+	quiz := expipelines.NewGenerateQuestionsPipeline(
+		deck,
 		expipelines.WithLanguage(language),
 		expipelines.WithQuestionCount(count),
 		expipelines.WithQuestionTypes(questionTypes),
-	)
-	questions := qagen.Execute()
-	if len(questions) == 0 {
-		renderIndex(w, "Error generating questions. The LLM's context size may be too small.")
+		expipelines.WithProgress(report),
+	).Execute()
+	if len(quiz.Questions) == 0 {
+		renderIndex(w, "Error generating questions. See the server log for details.")
 		return
 	}
 
@@ -179,7 +230,7 @@ func handleGenerate(w http.ResponseWriter, r *http.Request) {
 	output.Close()
 	defer os.Remove(outputPath)
 
-	if err := expdf.WriteQuestionsPDF(outputPath, "", questions); err != nil {
+	if err := expdf.WriteQuestionsPDF(outputPath, quiz.Title, quiz.Questions); err != nil {
 		http.Error(w, "failed to write output PDF", http.StatusInternalServerError)
 		return
 	}
@@ -187,6 +238,84 @@ func handleGenerate(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/pdf")
 	w.Header().Set("Content-Disposition", `attachment; filename="questions.pdf"`)
 	http.ServeFile(w, r, outputPath)
+}
+
+// trackProgress returns a function that publishes the job's progress and one that removes it.
+// Without a usable job id (no JavaScript, or an oversized id) progress is not tracked.
+func trackProgress(job string) (report func(step string, done int, total int), forget func()) {
+	if job == "" || len(job) > maxJobIDLength {
+		return func(string, int, int) {}, func() {}
+	}
+	report = func(step string, done int, total int) {
+		progressMu.Lock()
+		defer progressMu.Unlock()
+		progressByJob[job] = jobProgress{Step: step, Done: done, Total: total}
+	}
+	forget = func() {
+		progressMu.Lock()
+		defer progressMu.Unlock()
+		delete(progressByJob, job)
+	}
+	return report, forget
+}
+
+func handleProgress(w http.ResponseWriter, r *http.Request) {
+	progressMu.Lock()
+	progress, ok := progressByJob[r.URL.Query().Get("job")]
+	progressMu.Unlock()
+	if !ok {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(progress)
+}
+
+// newPageReader configures the fallback for pages without a text layer from PAGE_FALLBACK:
+// "vision" (default) sends the rendered page to VISION_MODEL, "ocr" runs Tesseract, "off" disables it.
+func newPageReader(model string, baseURL string) (pageReader, error) {
+	reader := pageReader{render: renderPage}
+	if dir, err := os.UserCacheDir(); err == nil {
+		reader.cacheDir = filepath.Join(dir, "goexamgen")
+	}
+
+	switch method := strings.ToLower(envOrDefault("PAGE_FALLBACK", "vision")); method {
+	case "off":
+		return pageReader{}, nil
+	case "ocr":
+		reader.source, reader.cacheTag, reader.transcribe = "ocr", "ocr", ocrImage
+		warnIfMissing("tesseract")
+	case "vision":
+		visionModel := envOrDefault("VISION_MODEL", model)
+		client := visionClient{
+			url:    chatBaseURL(baseURL) + chatAPIPath(os.Getenv("LLM_API_PATH")),
+			apiKey: envOrDefault("LLM_API_KEY", "-"),
+			model:  visionModel,
+			client: &http.Client{Timeout: 5 * time.Minute},
+		}
+		reader.source, reader.cacheTag, reader.transcribe = "vision", "vision:"+visionModel, client.transcribe
+	default:
+		return pageReader{}, fmt.Errorf("unexpected PAGE_FALLBACK %q, must be vision, ocr or off", method)
+	}
+
+	warnIfMissing("pdftoppm")
+	log.Printf("Pages without a text layer are transcribed with %s", reader.cacheTag)
+	return reader, nil
+}
+
+func warnIfMissing(command string) {
+	if _, err := exec.LookPath(command); err != nil {
+		log.Printf("WARNING: %s not found; pages without a text layer will be skipped", command)
+	}
+}
+
+func hasReadableText(deck []extypes.Page) bool {
+	for _, page := range deck {
+		if page.Letters() >= extypes.MinPageLetters {
+			return true
+		}
+	}
+	return false
 }
 
 func renderIndex(w http.ResponseWriter, message string) {

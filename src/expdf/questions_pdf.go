@@ -5,10 +5,11 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"codeberg.org/go-pdf/fpdf"
-	"github.com/sam-k0/goexamgen/extypes"
+	"github.com/sam-k0/goexamgen/src/extypes"
 )
 
 const (
@@ -21,9 +22,12 @@ const (
 var multipleChoiceOptionPattern = regexp.MustCompile(`(?:^|\s)(?:\(([A-Da-d])\)|([A-Da-d])[.)])\s+`)
 
 // WriteQuestionsPDF writes an exam-style PDF with questions, a blank separator page,
-// and then the same questions with answers.
+// and then the same questions with answers and their source pages.
 func WriteQuestionsPDF(path string, topic string, questions []extypes.GeneratedQuestion) error {
-	topic = resolvedTopic(topic, questions)
+	topic = strings.TrimSpace(topic)
+	if topic == "" {
+		topic = "Generated Exam Questions"
+	}
 
 	pdf := fpdf.New("P", "mm", "A4", "")
 	pdf.SetMargins(pageMargin, pageMargin, pageMargin)
@@ -57,22 +61,6 @@ func fontFamily(pdf *fpdf.Fpdf) string {
 	pdf.AddUTF8FontFromBytes("UnDotum", "", regular)
 	pdf.AddUTF8FontFromBytes("UnDotum", "B", bold)
 	return "UnDotum"
-}
-
-func resolvedTopic(topic string, questions []extypes.GeneratedQuestion) string {
-	topic = strings.TrimSpace(topic)
-	if topic != "" {
-		return topic
-	}
-
-	for _, question := range questions {
-		topic = strings.TrimSpace(question.Reasoning)
-		if topic != "" && topic != "<nil>" {
-			return topic
-		}
-	}
-
-	return "Generated Exam Questions"
 }
 
 func addQuestionsPage(pdf *fpdf.Fpdf, title string, questions []extypes.GeneratedQuestion, includeAnswers bool) {
@@ -110,6 +98,10 @@ func addQuestion(pdf *fpdf.Fpdf, number int, question extypes.GeneratedQuestion,
 		pdf.Ln(1)
 		pdf.SetFont("", "B", 11)
 		pdf.MultiCell(0, lineHeight, normalizeText("Answer: "+question.Answer), "", "L", false)
+		if label := sourceLabel(question.SourcePages); label != "" {
+			pdf.SetFont("", "", 9)
+			pdf.MultiCell(0, 5, label, "", "L", false)
+		}
 		pdf.Ln(questionGap)
 		return
 	}
@@ -118,6 +110,21 @@ func addQuestion(pdf *fpdf.Fpdf, number int, question extypes.GeneratedQuestion,
 		addAnswerLine(pdf)
 	}
 	pdf.Ln(questionGap)
+}
+
+// sourceLabel names the input pages a question was generated from, e.g. "Source: pages 5, 6".
+func sourceLabel(pages []int) string {
+	if len(pages) == 0 {
+		return ""
+	}
+	numbers := make([]string, len(pages))
+	for i, page := range pages {
+		numbers[i] = strconv.Itoa(page)
+	}
+	if len(pages) == 1 {
+		return "Source: page " + numbers[0]
+	}
+	return "Source: pages " + strings.Join(numbers, ", ")
 }
 
 func ensureQuestionStartSpace(pdf *fpdf.Fpdf, includeAnswer bool, question extypes.GeneratedQuestion) {

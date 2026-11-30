@@ -5,22 +5,24 @@ RUN apt-get update \
 	&& apt-get install -y --no-install-recommends fonts-unfonts-core \
 	&& rm -rf /var/lib/apt/lists/*
 
-WORKDIR /src
+WORKDIR /build
 
 COPY go.mod go.sum ./
 RUN go mod download
 
 COPY . .
-# Static binary: Alpine has musl, not glibc.
-RUN CGO_ENABLED=0 go build -o /out/goexamgen .
+# Static binary: Alpine has musl, not glibc. The HTML template is embedded in the binary.
+RUN CGO_ENABLED=0 go build -o /out/goexamgen ./src
 
 # Alpine already ships the CA bundle needed for the HTTPS LLM endpoint.
 FROM alpine:3
+
+# pdftoppm renders pages without a text layer (scans, outlined slide text); Tesseract serves PAGE_FALLBACK=ocr.
+RUN apk add --no-cache poppler-utils tesseract-ocr tesseract-ocr-data-eng
 
 WORKDIR /app
 
 COPY --from=build /usr/share/fonts/truetype/unfonts-core/UnDotum.ttf /usr/share/fonts/truetype/unfonts-core/UnDotumBold.ttf /usr/share/fonts/truetype/unfonts-core/
 COPY --from=build /out/goexamgen /app/goexamgen
-COPY templates /app/templates
 
 CMD ["/app/goexamgen"]
