@@ -11,6 +11,8 @@ services:
       LLM_API_KEY: ${LLM_API_KEY:-}
       PAGE_FALLBACK: ${PAGE_FALLBACK:-vision}
       VISION_MODEL: ${VISION_MODEL:-}
+      MAX_PARALLEL_GENERATIONS: ${MAX_PARALLEL_GENERATIONS:-2}
+      GENERATION_TIMEOUT: ${GENERATION_TIMEOUT:-600}
     ports:
       - "${PORT:-8081}:${PORT:-8081}"
     extra_hosts:

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	_ "embed"
 	"encoding/json"
 	"flag"
@@ -28,7 +29,11 @@ import (
 
 const maxUploadSize = 64 << 20
 
-var generationMu sync.Mutex
+// generationSlots bounds concurrent generations (MAX_PARALLEL_GENERATIONS); main resizes it after loading .env.
+var generationSlots = make(chan struct{}, 1)
+
+// generationTimeout stops a generation that holds its slot too long (GENERATION_TIMEOUT, in seconds).
+var generationTimeout = 10 * time.Minute
 
 // jobProgress is what the page polls from /progress while its upload is processed.
 type jobProgress struct {
@@ -128,6 +133,18 @@ func main() {
 		os.Exit(runEval(*evalPath, *evalCount))
 	}
 
+	parallel, err := strconv.Atoi(envOrDefault("MAX_PARALLEL_GENERATIONS", "2"))
+	if err != nil || parallel < 1 {
+		log.Fatalf("MAX_PARALLEL_GENERATIONS must be a positive number, got %q", os.Getenv("MAX_PARALLEL_GENERATIONS"))
+	}
+	generationSlots = make(chan struct{}, parallel)
+	timeoutSeconds, err := strconv.Atoi(envOrDefault("GENERATION_TIMEOUT", "600"))
+	if err != nil || timeoutSeconds < 1 {
+		log.Fatalf("GENERATION_TIMEOUT must be a positive number of seconds, got %q", os.Getenv("GENERATION_TIMEOUT"))
+	}
+	generationTimeout = time.Duration(timeoutSeconds) * time.Second
+	log.Printf("Running up to %d generations in parallel, each stopped after %s", parallel, generationTimeout)
+
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", handleIndex)
 	mux.HandleFunc("/generate", handleGenerate)
@@ -189,17 +206,28 @@ func handleGenerate(w http.ResponseWriter, r *http.Request) {
 	report, forget := trackProgress(r.FormValue("job"))
 	defer forget()
 
-	// Transcription also calls the LLM, so it runs under the same lock as generation.
-	if !generationMu.TryLock() {
+	// Transcription also calls the LLM, so it holds a slot too.
+	select {
+	case generationSlots <- struct{}{}:
+	default:
 		report("Waiting for another generation to finish", 0, 0)
-		generationMu.Lock()
+		generationSlots <- struct{}{}
 	}
-	defer generationMu.Unlock()
+	defer func() { <-generationSlots }()
+
+	// The clock starts once a slot is free. Deriving from the request also stops uploads whose client left.
+	ctx, cancel := context.WithTimeout(r.Context(), generationTimeout)
+	defer cancel()
+	timedOut := fmt.Sprintf("Generation stopped after %s. Try fewer questions or a smaller PDF.", generationTimeout)
 
 	report("Extracting text", 0, 0)
 	reader := pages
 	reader.progress = func(done, total int) { report("Extracting text", done, total) }
-	deck, err := reader.Read(uploadPath)
+	deck, err := reader.Read(ctx, uploadPath)
+	if ctx.Err() != nil {
+		renderIndex(w, timedOut)
+		return
+	}
 	if err != nil {
 		renderIndex(w, "Could not read the uploaded PDF.")
 		return
@@ -215,7 +243,11 @@ func handleGenerate(w http.ResponseWriter, r *http.Request) {
 		expipelines.WithQuestionCount(count),
 		expipelines.WithQuestionTypes(questionTypes),
 		expipelines.WithProgress(report),
-	).Execute()
+	).Execute(ctx)
+	if ctx.Err() != nil {
+		renderIndex(w, timedOut)
+		return
+	}
 	if len(quiz.Questions) == 0 {
 		renderIndex(w, "Error generating questions. See the server log for details.")
 		return

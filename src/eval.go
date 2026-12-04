@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"log"
 	"strings"
@@ -12,13 +13,13 @@ import (
 // runEval generates a quiz from pdfPath with every question type, prints the questions and the
 // quality report, and returns a non-zero exit code if an acceptance check fails.
 func runEval(pdfPath string, count int) int {
-	deck, err := pages.Read(pdfPath)
+	deck, err := pages.Read(context.Background(), pdfPath)
 	if err != nil {
 		log.Printf("Eval: %v", err)
 		return 2
 	}
 
-	quiz := expipelines.NewGenerateQuestionsPipeline(deck, expipelines.WithQuestionCount(count)).Execute()
+	quiz := expipelines.NewGenerateQuestionsPipeline(deck, expipelines.WithQuestionCount(count)).Execute(context.Background())
 
 	fmt.Printf("\n# %s\n\n", quiz.Title)
 	for i, question := range quiz.Questions {

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"image"
@@ -104,7 +105,7 @@ func fakeReader(t *testing.T, calls *atomic.Int32) pageReader {
 		cacheTag: "vision:test",
 		cacheDir: t.TempDir(),
 		render:   func(string, int) ([]byte, error) { return []byte("png"), nil },
-		transcribe: func([]byte) (string, error) {
+		transcribe: func(context.Context, []byte) (string, error) {
 			calls.Add(1)
 			return "Fluid Therapy\nReplace volume deficit and improve tissue perfusion", nil
 		},
@@ -124,7 +125,7 @@ func TestPageReaderFallsBackOnlyOnLowTextPages(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			var calls atomic.Int32
-			deck, err := fakeReader(t, &calls).Read(writeDeck(t, test.kinds...))
+			deck, err := fakeReader(t, &calls).Read(context.Background(), writeDeck(t, test.kinds...))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -147,11 +148,11 @@ func TestPageReaderCachesTranscriptions(t *testing.T) {
 	reader := fakeReader(t, &calls)
 	path := writeDeck(t, "image", "image")
 
-	if _, err := reader.Read(path); err != nil {
+	if _, err := reader.Read(context.Background(), path); err != nil {
 		t.Fatal(err)
 	}
-	reader.transcribe = func([]byte) (string, error) { return "", errors.New("must not be called") }
-	deck, err := reader.Read(path)
+	reader.transcribe = func(context.Context, []byte) (string, error) { return "", errors.New("must not be called") }
+	deck, err := reader.Read(context.Background(), path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,9 +166,19 @@ func TestPageReaderKeepsTextLayerWhenFallbackFails(t *testing.T) {
 		source: "vision",
 		render: func(string, int) ([]byte, error) { return nil, errors.New("pdftoppm missing") },
 	}
-	deck, err := reader.Read(writeDeck(t, "image"))
+	deck, err := reader.Read(context.Background(), writeDeck(t, "image"))
 	if err != nil || len(deck) != 1 || deck[0].Source != "text" {
 		t.Fatalf("Read() = %+v, %v; want the empty text-layer page", deck, err)
+	}
+}
+
+func TestPageReaderStopsWhenContextEnds(t *testing.T) {
+	var calls atomic.Int32
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err := fakeReader(t, &calls).Read(ctx, writeDeck(t, "image", "image"))
+	if !errors.Is(err, context.Canceled) || calls.Load() != 0 {
+		t.Errorf("err = %v, transcriptions = %d; want context.Canceled and none", err, calls.Load())
 	}
 }
 
@@ -178,7 +189,7 @@ func TestEndocrineDeckNeedsFallback(t *testing.T) {
 		t.Skip("fixture deck not present")
 	}
 	var calls atomic.Int32
-	deck, err := fakeReader(t, &calls).Read(fixture)
+	deck, err := fakeReader(t, &calls).Read(context.Background(), fixture)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -197,7 +208,7 @@ func TestPageReaderReportsEveryPage(t *testing.T) {
 		}
 		reported = append(reported, done)
 	}
-	if _, err := reader.Read(writeDeck(t, "text", "image", "image")); err != nil {
+	if _, err := reader.Read(context.Background(), writeDeck(t, "text", "image", "image")); err != nil {
 		t.Fatal(err)
 	}
 	if fmt.Sprint(reported) != "[1 2 3]" {

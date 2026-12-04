@@ -27,6 +27,8 @@ Configure these settings:
 - `PORT`: optional HTTP port for the web app. Defaults to `8081` when unset.
 - `PAGE_FALLBACK`: how pages without a text layer are read. `vision` (default) sends the rendered page to `VISION_MODEL` through the OpenAI-compatible chat endpoint (`LLM_BASE_URL` + `LLM_API_PATH`, also for Ollama); `ocr` runs Tesseract; `off` skips such pages.
 - `VISION_MODEL`: optional vision-capable model for `PAGE_FALLBACK=vision`. Defaults to `MODEL`.
+- `MAX_PARALLEL_GENERATIONS`: how many uploads are processed at once. Defaults to `2`; further uploads wait. The LLM server must also serve requests in parallel to gain speed (llama.cpp `--parallel N`, Ollama `OLLAMA_NUM_PARALLEL`).
+- `GENERATION_TIMEOUT`: how long one upload may run once it has a slot, in seconds. Defaults to `600` (10 minutes). When it passes, the LLM requests are cancelled, the slot is freed and the user sees an error.
 
 Outside Docker, the page fallback needs `pdftoppm` from poppler on the `PATH` (and `tesseract` for `ocr`). Without it, pages without a text layer are skipped and a warning is logged at startup.
 

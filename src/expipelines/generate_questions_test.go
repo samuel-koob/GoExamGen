@@ -293,7 +293,7 @@ func TestExecuteProducesGroundedBalancedQuiz(t *testing.T) {
 	p := NewGenerateQuestionsPipeline(deckLike(), WithQuestionCount(10))
 	p.generate = fake.generate
 
-	quiz := p.Execute()
+	quiz := p.Execute(context.Background())
 
 	if quiz.Title != "Diabetic Ketoacidosis (DKA) & Hypoglycemia" {
 		t.Errorf("Title = %q", quiz.Title)
@@ -321,11 +321,28 @@ func TestExecuteDropsQuestionsThatKeepFailing(t *testing.T) {
 	p := NewGenerateQuestionsPipeline(deckLike(), WithQuestionCount(2), WithQuestionTypes([]string{extypes.ShortFreetext}))
 	p.generate = func(context.Context, string, float64) (string, error) { return "no JSON here", nil }
 
-	quiz := p.Execute()
+	quiz := p.Execute(context.Background())
 
 	// Each question gets its own page and one replacement page, with maxRetries retries on each.
 	if len(quiz.Questions) != 0 || quiz.Stats.Dropped != 2 || quiz.Stats.Moved != 2 || quiz.Stats.Regenerated != 2*2*maxRetries {
 		t.Errorf("questions=%d stats=%+v, want both moved once and then dropped", len(quiz.Questions), quiz.Stats)
+	}
+}
+
+func TestExecuteStopsWhenContextEnds(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	calls := 0
+	p := NewGenerateQuestionsPipeline(deckLike(), WithQuestionCount(5))
+	p.generate = func(context.Context, string, float64) (string, error) {
+		calls++
+		cancel() // the deadline passes during the first request
+		return "", context.Canceled
+	}
+
+	quiz := p.Execute(ctx)
+
+	if calls != 1 || len(quiz.Questions) != 0 {
+		t.Errorf("calls=%d questions=%d, want 1 call and no questions", calls, len(quiz.Questions))
 	}
 }
 
@@ -346,7 +363,7 @@ func TestExecuteMovesQuestionThePageCannotCarry(t *testing.T) {
 		return `{"type":"short","stem":"Which fluids are used?","answer_text":"Saline."}`, nil
 	}
 
-	quiz := p.Execute()
+	quiz := p.Execute(context.Background())
 
 	if len(quiz.Questions) != 1 || quiz.Stats.Moved != 1 || quiz.Stats.Dropped != 0 {
 		t.Fatalf("questions=%d stats=%+v, want one question after one move", len(quiz.Questions), quiz.Stats)
@@ -384,7 +401,7 @@ func TestExecuteReportsProgress(t *testing.T) {
 	}))
 	p.generate = (&fakeLLM{}).generate
 
-	p.Execute()
+	p.Execute(context.Background())
 
 	// fakeLLM rejects the first check, so question 1 is drafted and checked twice.
 	want := []report{

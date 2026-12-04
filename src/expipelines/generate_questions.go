@@ -167,8 +167,8 @@ func (v verdict) problems(item quizItem) []string {
 
 // Execute plans which page each question is about, generates every question from that page
 // alone, verifies it against the page, and regenerates or drops questions that fail.
-func (p *GenerateQuestionsPipeline) Execute() Quiz {
-	ctx := context.Background()
+// When ctx ends, it stops and returns the questions finished so far.
+func (p *GenerateQuestionsPipeline) Execute(ctx context.Context) Quiz {
 	o := buildOutline(p.Pages)
 	rng := rand.New(rand.NewPCG(deckSeed(p.Pages), uint64(p.QuestionCount)))
 	slots := allocate(o, p.QuestionCount, p.QuestionTypes, rng)
@@ -189,6 +189,10 @@ func (p *GenerateQuestionsPipeline) Execute() Quiz {
 
 	var accepted []quizItem
 	for i, s := range slots {
+		if ctx.Err() != nil {
+			log.Printf("Stopped after %d of %d questions: %v", i, len(slots), ctx.Err())
+			break
+		}
 		step := func(name string) { p.progress(name, i, len(slots)) }
 		item, ok := p.fillSlot(ctx, o, s, accepted, rng, &quiz.Stats, step)
 		// Some pages cannot carry a given question type without outside facts (for example a
@@ -229,6 +233,9 @@ func (p *GenerateQuestionsPipeline) fillSlot(ctx context.Context, o outline, s s
 
 	feedback := ""
 	for attempt := 0; attempt <= maxRetries; attempt++ {
+		if ctx.Err() != nil {
+			return quizItem{}, false
+		}
 		if attempt > 0 {
 			stats.Regenerated++
 			log.Printf("Regenerating page %d %s question: %s", s.Page.Number, s.Type, feedback)

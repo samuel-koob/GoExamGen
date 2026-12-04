@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -63,11 +64,12 @@ type pageReader struct {
 	cacheTag   string // separates cached transcriptions per method and model
 	cacheDir   string // empty disables caching
 	render     func(pdfPath string, page int) ([]byte, error)
-	transcribe func(png []byte) (string, error)
+	transcribe func(ctx context.Context, png []byte) (string, error)
 	progress   func(done int, total int) // pages read so far; nil disables reporting
 }
 
-func (pr pageReader) Read(pdfPath string) ([]extypes.Page, error) {
+// Read stops transcribing when ctx ends and then returns ctx.Err().
+func (pr pageReader) Read(ctx context.Context, pdfPath string) ([]extypes.Page, error) {
 	pages, err := ReadPages(pdfPath)
 	if err != nil {
 		return pages, err
@@ -108,9 +110,12 @@ func (pr pageReader) Read(pdfPath string) ([]extypes.Page, error) {
 			sem <- struct{}{}
 			defer func() { <-sem }()
 			defer pageDone()
+			if ctx.Err() != nil {
+				return // skip rendering pages nobody will use
+			}
 
 			page := &pages[i]
-			text, err := pr.transcribeCached(pdfPath, page.Number, cacheDir)
+			text, err := pr.transcribeCached(ctx, pdfPath, page.Number, cacheDir)
 			if err != nil {
 				log.Printf("Page %d: %s fallback failed, keeping the text layer: %v", page.Number, pr.source, err)
 				return
@@ -126,10 +131,10 @@ func (pr pageReader) Read(pdfPath string) ([]extypes.Page, error) {
 	for _, page := range pages {
 		log.Printf("Page %d (%s, %d letters): %s", page.Number, page.Source, page.Letters(), crop(page.Text, 80))
 	}
-	return pages, nil
+	return pages, ctx.Err()
 }
 
-func (pr pageReader) transcribeCached(pdfPath string, page int, cacheDir string) (string, error) {
+func (pr pageReader) transcribeCached(ctx context.Context, pdfPath string, page int, cacheDir string) (string, error) {
 	cacheFile := ""
 	if cacheDir != "" {
 		cacheFile = filepath.Join(cacheDir, strconv.Itoa(page)+".txt")
@@ -142,18 +147,35 @@ func (pr pageReader) transcribeCached(pdfPath string, page int, cacheDir string)
 	if err != nil {
 		return "", err
 	}
-	text, err := pr.transcribe(png)
+	text, err := pr.transcribe(ctx, png)
 	if err != nil {
 		return "", err
 	}
 	text = strings.TrimSpace(text)
 
 	if cacheFile != "" {
-		if err := os.WriteFile(cacheFile, []byte(text), 0o600); err != nil {
+		if err := writeFileAtomic(cacheFile, []byte(text)); err != nil {
 			log.Printf("Could not cache page %d: %v", page, err)
 		}
 	}
 	return text, nil
+}
+
+// writeFileAtomic writes via rename, so a parallel upload of the same PDF never reads a half-written cache file.
+func writeFileAtomic(path string, data []byte) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*.tmp")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name()) // no-op after a successful rename
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
 }
 
 // cacheDirFor keys the cache on the PDF bytes, so repeat uploads of the same deck skip transcription.
@@ -194,8 +216,8 @@ func renderPage(pdfPath string, page int) ([]byte, error) {
 }
 
 // ocrImage runs Tesseract on a PNG.
-func ocrImage(png []byte) (string, error) {
-	cmd := exec.Command("tesseract", "stdin", "stdout")
+func ocrImage(ctx context.Context, png []byte) (string, error) {
+	cmd := exec.CommandContext(ctx, "tesseract", "stdin", "stdout")
 	cmd.Stdin = bytes.NewReader(png)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
@@ -222,7 +244,7 @@ type visionClient struct {
 	client *http.Client
 }
 
-func (c visionClient) transcribe(png []byte) (string, error) {
+func (c visionClient) transcribe(ctx context.Context, png []byte) (string, error) {
 	body, err := json.Marshal(map[string]any{
 		"model":       c.model,
 		"temperature": 0,
@@ -240,7 +262,7 @@ func (c visionClient) transcribe(png []byte) (string, error) {
 		return "", err
 	}
 
-	request, err := http.NewRequest(http.MethodPost, c.url, bytes.NewReader(body))
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, c.url, bytes.NewReader(body))
 	if err != nil {
 		return "", err
 	}
